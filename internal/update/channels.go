@@ -25,6 +25,9 @@ type Channel struct {
 	// setup is fetched from it first whenever it answered the same check
 	// with the chosen version.
 	prefer bool
+	// is_control_plane marks channels pointing at the control plane itself so
+	// SPKI TLS pins are enforced only on control plane requests, never mirrors.
+	is_control_plane bool
 }
 
 // Control_plane_channel is the control plane's own release endpoints. It
@@ -40,6 +43,7 @@ func Control_plane_channel(base string, number int) Channel {
 		artifact: func(_, file string) string {
 			return base + "/api/v1/app/download?file=" + url.QueryEscape(file)
 		},
+		is_control_plane: true,
 	}
 }
 

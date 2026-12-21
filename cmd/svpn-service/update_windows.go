@@ -43,10 +43,11 @@ func build_updater(p paths, application *core.Application, addresses *control_ad
 		return nil
 	}
 	updater, err := update.New(update.Config{
-		Control_planes: addresses.Current,
-		Offer_control_planes: func(list []string, released_at time.Time) {
-			if _, err := addresses.Offer(list, released_at); err != nil {
-				logger.Warn("the signed manifest's control plane addresses were not taken", "err", err)
+		Control_planes:     addresses.Current,
+		Control_plane_pins: addresses.Pins,
+		Offer_control_planes_with_pins: func(list, pins []string, released_at time.Time) {
+			if _, err := addresses.Offer_with_pins(list, pins, released_at); err != nil {
+				logger.Warn("the signed manifest's control plane addresses or pins were not taken", "err", err)
 			}
 		},
 		Fallback:        buildinfo.Update_mirror,

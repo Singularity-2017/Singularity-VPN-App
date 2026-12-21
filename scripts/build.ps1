@@ -37,12 +37,16 @@ if ($Setup) {
 }
 
 $control_plane = ""
+$control_plane_pins = ""
 $update_mirror = ""
 $env_file = Join-Path $root "local/app.env"
 if (Test-Path $env_file) {
     foreach ($line in Get-Content $env_file) {
         if ($line -match '^\s*CONTROL_PLANE\s*=\s*(.+?)\s*$') {
             $control_plane = $Matches[1]
+        }
+        if ($line -match '^\s*CONTROL_PLANE_PINS\s*=\s*(.+?)\s*$') {
+            $control_plane_pins = $Matches[1]
         }
         if ($line -match '^\s*UPDATE_MIRROR\s*=\s*(.+?)\s*$') {
             $update_mirror = $Matches[1]
@@ -62,6 +66,7 @@ $built_at = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
 $pkg = "singularity-vpn-app/internal/buildinfo"
 $ldflags = @()
 if ($control_plane) { $ldflags += "-X $pkg.Control_plane=$control_plane" }
+if ($control_plane_pins) { $ldflags += "-X $pkg.Control_plane_pins=$control_plane_pins" }
 if ($update_mirror) { $ldflags += "-X $pkg.Update_mirror=$update_mirror" }
 if ($version) { $ldflags += "-X $pkg.Version=$version" }
 if ($commit) { $ldflags += "-X $pkg.Commit=$commit" }

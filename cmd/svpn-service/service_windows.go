@@ -258,7 +258,7 @@ func start(console bool) (*running_service, error) {
 
 	// The control plane's current address: compiled in at first, replaced
 	// by the list a signed manifest names; see docs/adr/0001.
-	addresses := control_address.Open(p.root, buildinfo.Control_plane, logger)
+	addresses := control_address.Open_with_pins(p.root, buildinfo.Control_plane, control_address.Split_pins(buildinfo.Control_plane_pins), logger)
 	addresses.On_change(func([]string) {
 		logger.Info(control_plane_moved)
 	})
@@ -472,7 +472,7 @@ func build_application(p paths, logger *slog.Logger, operations *journal.Journal
 	if err != nil {
 		return nil, err
 	}
-	control_plane, err := api.New(api.Config{Base_urls: addresses.Current, Answered: answered})
+	control_plane, err := api.New(api.Config{Base_urls: addresses.Current, Pins: addresses.Pins, Answered: answered})
 	if err != nil {
 		return nil, err
 	}

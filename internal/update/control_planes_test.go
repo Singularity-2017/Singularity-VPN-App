@@ -163,3 +163,38 @@ func Test_control_plane_channels_are_named_without_the_address(t *testing.T) {
 		}
 	}
 }
+
+func Test_verified_manifest_offers_control_plane_pins_and_isolates_mirror_tls(t *testing.T) {
+	public, private := new_key(t)
+	moved := []string{"https://203.0.113.7/vpn"}
+	pins := []string{"sha256/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}
+	released := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	r := make_release(t, private, "v1.0.0", func(m *Manifest) {
+		m.Control_planes = moved
+		m.Control_plane_pins = pins
+		m.Released_at = released
+	})
+	mirror := serve(t, &r, nil)
+	h := new_harness(t, "v1.0.0", []ed25519.PublicKey{public}, "", mirror.URL)
+	h.updater.config.Control_plane_pins = func() []string { return pins }
+
+	var gotList, gotPins []string
+	var gotTime time.Time
+	h.updater.config.Offer_control_planes_with_pins = func(list, p []string, rel time.Time) {
+		gotList, gotPins, gotTime = list, p, rel
+	}
+
+	if _, err := h.updater.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(gotList, moved) || !reflect.DeepEqual(gotPins, pins) || !gotTime.Equal(released) {
+		t.Fatalf("got list=%v pins=%v time=%v", gotList, gotPins, gotTime)
+	}
+	// Mirror channels must keep the unpinned HTTP client; CP channels must receive pins.
+	if h.updater.client_for(Mirror_channel(mirror.URL)) != h.updater.config.Http_client {
+		t.Error("mirror channel unexpectedly received control plane TLS pins")
+	}
+	if h.updater.client_for(Control_plane_channel(moved[0], 1)) == h.updater.config.Http_client {
+		t.Error("control plane channel did not receive pinned HTTP client")
+	}
+}

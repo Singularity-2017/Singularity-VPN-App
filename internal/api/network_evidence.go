@@ -80,6 +80,10 @@ func (c *Client) Capture_network_context(ctx context.Context, token string, dire
 	}
 	copy_client := *c
 	copy_client.http_client = direct
+	// Keep pin cache isolated to the caller's physical transport.
+	copy_client.pin_mu = nil
+	copy_client.pin_key = ""
+	copy_client.pin_client = nil
 	var result Network_context
 	if err := copy_client.do(ctx, http.MethodPost, "/api/v1/network-context", nil, token, struct{}{}, &result, false); err != nil {
 		return Network_context{}, err

@@ -13,12 +13,15 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"singularity-vpn-app/internal/control_address"
 )
 
 // Config is everything an Updater needs.
 type Config struct {
-	Control_planes  func() []string // current base URLs; nil or empty skips that channel
-	Fallback        string          // a mirror compiled into the build; empty means none
+	Control_planes     func() []string // current base URLs; nil or empty skips that channel
+	Control_plane_pins func() []string // optional SPKI TLS pins enforced on control plane channels only
+	Fallback           string          // a mirror compiled into the build; empty means none
 	Current_version string          // buildinfo.Version
 	Keys            []ed25519.PublicKey
 	Dir             string // private directory for state and staged files
@@ -35,6 +38,10 @@ type Config struct {
 	// Offer_control_planes receives the control plane list and released_at
 	// of the newest manifest that verified; nil ignores them.
 	Offer_control_planes func(list []string, released_at time.Time)
+	// Offer_control_planes_with_pins, when set, receives control_planes,
+	// control_plane_pins, and released_at from the newest verified manifest
+	// instead of Offer_control_planes.
+	Offer_control_planes_with_pins func(list, pins []string, released_at time.Time)
 
 	Logger *slog.Logger
 	Now    func() time.Time
@@ -271,7 +278,9 @@ func (u *Updater) Check(ctx context.Context) (bool, error) {
 	// reaches installations that are already up to date.
 	state.Highest_version = best.Version
 	state.Mirrors = best.Mirrors
-	if u.config.Offer_control_planes != nil {
+	if u.config.Offer_control_planes_with_pins != nil {
+		u.config.Offer_control_planes_with_pins(best.Control_planes, best.Control_plane_pins, best.Released_at)
+	} else if u.config.Offer_control_planes != nil {
 		u.config.Offer_control_planes(best.Control_planes, best.Released_at)
 	}
 	staged, err := u.stage(ctx, &state, *best, u.download_order(state, best_channel, best.Setup.Sha256, served))
@@ -281,14 +290,34 @@ func (u *Updater) Check(ctx context.Context) (bool, error) {
 	return staged, err
 }
 
+func (u *Updater) client_for(channel Channel) *http.Client {
+	if !channel.is_control_plane || u.config.Control_plane_pins == nil {
+		return u.config.Http_client
+	}
+	pins := u.config.Control_plane_pins()
+	if len(pins) == 0 {
+		return u.config.Http_client
+	}
+	base, ok := u.config.Http_client.Transport.(*http.Transport)
+	if !ok {
+		return u.config.Http_client
+	}
+	cloned := base.Clone()
+	cloned.TLSClientConfig = control_address.TLS_config(pins, u.config.Now)
+	out := *u.config.Http_client
+	out.Transport = cloned
+	return &out
+}
+
 func (u *Updater) fetch_manifest(ctx context.Context, channel Channel) (Manifest, error) {
 	ctx, cancel := context.WithTimeout(ctx, u.config.Request_timeout)
 	defer cancel()
-	raw, err := get(ctx, u.config.Http_client, channel.manifest, Max_manifest_bytes)
+	client := u.client_for(channel)
+	raw, err := get(ctx, client, channel.manifest, Max_manifest_bytes)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("manifest: %w", err)
 	}
-	signature, err := get(ctx, u.config.Http_client, channel.signature, 1024)
+	signature, err := get(ctx, client, channel.signature, 1024)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("signature: %w", err)
 	}
@@ -338,7 +367,7 @@ func (u *Updater) stage(ctx context.Context, state *State, manifest Manifest, ch
 	var failures []error
 	for _, channel := range channels {
 		dctx, cancel := context.WithTimeout(ctx, u.config.Download_timeout)
-		err := download(dctx, u.config.Http_client, channel.artifact(manifest.Version, manifest.Setup.File), manifest.Setup, path, u.config.Stall_timeout)
+		err := download(dctx, u.client_for(channel), channel.artifact(manifest.Version, manifest.Setup.File), manifest.Setup, path, u.config.Stall_timeout)
 		cancel()
 		if err != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", channel.Name, err))

@@ -13,6 +13,11 @@ import "fmt"
 // rule in docs/superpowers/specs/2026-09-15-singularity-vpn-app-design.md.
 var Control_plane = "https://198.51.100.1"
 
+// Control_plane_pins is an optional comma-separated list of SPKI SHA-256 pins
+// ("sha256/<base64>") supplied at link time for strict TLS pinning against the
+// control plane before any signed manifest updates them.
+var Control_plane_pins = ""
+
 // Version, Commit and Built_at are supplied at link time the same way. They
 // stay empty in a plain `go build`, and a caller that wants to show them has
 // to handle their absence rather than print a placeholder.

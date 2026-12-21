@@ -33,24 +33,37 @@ const Max_future = 24 * time.Hour
 // empty list is a bar alone: the compiled address is still in use.
 type record struct {
 	Addresses   []string  `json:"addresses"`
+	Pins        []string  `json:"pins,omitempty"`
 	Released_at time.Time `json:"released_at"`
 }
 
 // Store is safe for concurrent use.
 type Store struct {
-	mu        sync.Mutex
-	dir       string
-	compiled  string
-	saved     *record
-	listeners []func([]string)
-	logger    *slog.Logger
-	now       func() time.Time
+	mu            sync.Mutex
+	dir           string
+	compiled      string
+	compiled_pins []string
+	saved         *record
+	listeners     []func([]string)
+	logger        *slog.Logger
+	now           func() time.Time
 }
 
 // Open reads what dir holds. A file that is missing, does not parse or
 // holds an invalid list means nothing is stored -- never no control plane.
 func Open(dir, compiled string, logger *slog.Logger) *Store {
-	s := &Store{dir: dir, compiled: compiled, logger: logger, now: time.Now}
+	return Open_with_pins(dir, compiled, nil, logger)
+}
+
+// Open_with_pins behaves like Open and additionally sets compiled fallback
+// SPKI TLS pins used before a signed manifest supplies control_plane_pins.
+func Open_with_pins(dir, compiled string, compiled_pins []string, logger *slog.Logger) *Store {
+	normalized_pins, err := Normalize_pins(compiled_pins)
+	if err != nil {
+		logger.Warn("compiled control plane pins ignored", "err", err)
+		normalized_pins = nil
+	}
+	s := &Store{dir: dir, compiled: compiled, compiled_pins: normalized_pins, logger: logger, now: time.Now}
 	data, err := os.ReadFile(filepath.Join(dir, File_name))
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -63,11 +76,13 @@ func Open(dir, compiled string, logger *slog.Logger) *Store {
 			break
 		}
 		list, err := Normalize(r.Addresses)
-		if err != nil || r.Released_at.IsZero() {
-			logger.Warn("control plane address file holds no valid list, using the compiled address", "err", err)
+		pins, pin_err := Normalize_pins(r.Pins)
+		if err != nil || pin_err != nil || r.Released_at.IsZero() {
+			logger.Warn("control plane address file holds no valid list, using the compiled address", "err", err, "pin_err", pin_err)
 			break
 		}
 		r.Addresses = list
+		r.Pins = pins
 		s.saved = &r
 	}
 	return s
@@ -80,6 +95,17 @@ func (s *Store) Current() []string {
 	return append([]string(nil), s.current_locked()...)
 }
 
+// Pins returns the active SPKI TLS pins (stored from a signed manifest, or
+// compiled fallback pins before any manifest supplies them).
+func (s *Store) Pins() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.saved != nil && len(s.saved.Pins) > 0 {
+		return append([]string(nil), s.saved.Pins...)
+	}
+	return append([]string(nil), s.compiled_pins...)
+}
+
 // On_change registers f, called with the new list after each change.
 func (s *Store) On_change(f func([]string)) {
 	s.mu.Lock()
@@ -87,16 +113,25 @@ func (s *Store) On_change(f func([]string)) {
 	s.listeners = append(s.listeners, f)
 }
 
-// Offer takes list from a verified manifest released at released_at. It is
-// taken only when strictly newer than the newest statement seen. An empty
-// list keeps the addresses but still raises the bar, so an older manifest
-// naming an address we gave up cannot follow it. changed reports a
-// different list.
+// Offer takes list from a verified manifest released at released_at, keeping
+// any stored TLS pins unchanged.
 func (s *Store) Offer(list []string, released_at time.Time) (changed bool, err error) {
+	return s.Offer_with_pins(list, nil, released_at)
+}
+
+// Offer_with_pins takes list and optional SPKI TLS pins from a verified
+// manifest released at released_at. It is accepted only when strictly newer
+// than the newest statement seen. An empty list or empty pins keeps the
+// previous value while still raising the replay bar.
+func (s *Store) Offer_with_pins(list, pins []string, released_at time.Time) (changed bool, err error) {
 	if released_at.After(s.now().Add(Max_future)) {
 		return false, fmt.Errorf("control address: the manifest is dated %s, more than a day ahead", released_at.Format(time.RFC3339))
 	}
 	list, err = Normalize(list)
+	if err != nil {
+		return false, err
+	}
+	pins, err = Normalize_pins(pins)
 	if err != nil {
 		return false, err
 	}
@@ -108,8 +143,11 @@ func (s *Store) Offer(list []string, released_at time.Time) (changed bool, err e
 	if len(list) == 0 && s.saved != nil {
 		list = s.saved.Addresses
 	}
+	if len(pins) == 0 && s.saved != nil {
+		pins = s.saved.Pins
+	}
 	changed = len(list) > 0 && !equal(list, s.current_locked())
-	next := &record{Addresses: list, Released_at: released_at}
+	next := &record{Addresses: list, Pins: pins, Released_at: released_at}
 	if err := s.write(next); err != nil {
 		s.mu.Unlock()
 		return false, err
