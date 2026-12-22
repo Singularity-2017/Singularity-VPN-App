@@ -85,6 +85,7 @@ func (a *Application) Status(ctx context.Context) (ipc.Status_result, error) {
 	result.Node_id = session.Node_id
 	result.Protocol = session.Protocol
 	result.Tunnel = session.Tunnel
+	result.Route = session.Route
 	result.Session_id = session.Id
 	if !session.Started_at.IsZero() {
 		// Since stays absent unless there is a real moment to report. See

@@ -1,13 +1,19 @@
 /* Button geometry belongs to the active theme, independently of its palette. */
-:root { --button-radius: 999px; --icon-radius: 50%; --power-radius: 50%; }
-:root[data-shape="rounded-square"] { --button-radius: 12px; --icon-radius: 10px; --power-radius: 36px; }
-:root[data-shape="square"] { --button-radius: 0px; --icon-radius: 0px; --power-radius: 0px; }
+:root { --button-radius: 999px; --icon-radius: 50%; --power-radius: 50%; --relay-cap-radius: 29px; }
+:root[data-shape="rounded-square"] { --button-radius: 12px; --icon-radius: 10px; --power-radius: 36px; --relay-cap-radius: 12px; }
+:root[data-shape="square"] { --button-radius: 0px; --icon-radius: 0px; --power-radius: 0px; --relay-cap-radius: 0px; }
 .icon, .avatar { border-radius: var(--icon-radius); }
 .power, .power::before, .power.busy::before { border-radius: var(--power-radius); }
 /* Cover every button, including dynamically created and confirmation actions.
    The full-height edge remains a strip; icon and power geometry is above. */
 :root button:not(.edge):not(.power):not(.icon):not(.avatar),
 .segment, .segment.mode-pick { border-radius: var(--button-radius); }
+:root #server-stack.has-relay > #chip {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  border-bottom-left-radius: var(--relay-cap-radius);
+  border-bottom-right-radius: var(--relay-cap-radius);
+}
 .game-cover::before { border-radius: inherit; }
 .theme-fields { display: grid; gap: 12px; padding: 10px; }
 .theme-fields label { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

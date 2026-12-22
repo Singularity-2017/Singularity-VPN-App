@@ -13,7 +13,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -537,5 +539,182 @@ func Test_an_unreadable_state_is_not_overwritten(t *testing.T) {
 	}
 	if err := Record_failure(h.dir, "v1.1.0", h.now); err == nil {
 		t.Fatal("Record_failure over an unreadable state reported success")
+	}
+}
+
+func Test_status_reports_disabled_and_enabled_builds(t *testing.T) {
+	disabled := new_harness(t, "v1.0.0-3-gabcdef-dirty", nil, "", "")
+	if s := disabled.updater.Status(); s.Enabled || s.Phase != Phase_disabled {
+		t.Fatalf("disabled Status() = %+v; want enabled=false, phase=disabled", s)
+	}
+	if _, err := disabled.updater.Set_auto_update(false); !errors.Is(err, Err_not_a_release) {
+		t.Fatalf("Set_auto_update on disabled build = %v, want Err_not_a_release", err)
+	}
+
+	enabled := new_harness(t, "v1.0.0", nil, "", "")
+	s := enabled.updater.Status()
+	if !s.Enabled || !s.Auto_update || s.Phase != Phase_idle || s.Current_version != "v1.0.0" {
+		t.Fatalf("enabled Status() = %+v; want enabled=true, auto_update=true, phase=idle", s)
+	}
+}
+
+func Test_set_auto_update_persists_and_blocks_maybe_apply(t *testing.T) {
+	public, private := new_key(t)
+	r := make_release(t, private, "v1.1.0", func(m *Manifest) { m.Urgent = true })
+	server := serve(t, &r, nil)
+	h := new_harness(t, "v1.0.0", []ed25519.PublicKey{public}, server.URL, "")
+	if _, err := h.updater.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := h.updater.Set_auto_update(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Auto_update {
+		t.Fatal("Auto_update = true after Set_auto_update(false)")
+	}
+	if launched, err := h.updater.Maybe_apply(); launched || err != nil {
+		t.Fatalf("Maybe_apply while auto_update=false = %v, %v; want not launched", launched, err)
+	}
+	// Reload from disk to confirm persistence.
+	reloaded, err := New(Config{
+		Current_version: "v1.0.0",
+		Keys:            []ed25519.PublicKey{public},
+		Dir:             h.dir,
+		Idle:            func() bool { return true },
+		Apply:           func(Staged) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Auto_update() || reloaded.Status().Phase != Phase_ready || reloaded.Status().Staged_version != "v1.1.0" {
+		t.Fatalf("reloaded Status() = %+v; want auto_update=false, phase=ready, staged=v1.1.0", reloaded.Status())
+	}
+}
+
+func Test_start_check_emits_transitions_deduplicates_and_retries_failed(t *testing.T) {
+	public, private := new_key(t)
+	r := make_release(t, private, "v1.1.0", nil)
+	var manifest_hits atomic.Int32
+	gate := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/api/v1/app/update":
+			if manifest_hits.Add(1) == 1 {
+				<-gate
+			}
+			w.Write(r.manifest)
+		case "/api/v1/app/update.sig":
+			w.Write(r.signature)
+		default:
+			w.Write(r.setup)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	dir := t.TempDir()
+	// Record v1.1.0 as recently failed so background Check would skip it,
+	// whereas manual Start_check must retry it.
+	if err := Record_failure(dir, "v1.1.0", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var phases []Phase
+	done := make(chan struct{})
+	u, err := New(Config{
+		Control_planes:  fixed(server.URL),
+		Current_version: "v1.0.0",
+		Keys:            []ed25519.PublicKey{public},
+		Dir:             dir,
+		Idle:            func() bool { return true },
+		Apply:           func(Staged) error { return nil },
+		On_change: func(s Snapshot) {
+			mu.Lock()
+			phases = append(phases, s.Phase)
+			mu.Unlock()
+			if s.Phase == Phase_ready {
+				select {
+				case <-done:
+				default:
+					close(done)
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	first, err := u.Start_check(context.Background())
+	if err != nil || first.Phase != Phase_checking {
+		t.Fatalf("first Start_check = %+v, %v; want checking", first, err)
+	}
+	second, err := u.Start_check(context.Background())
+	if err != nil || second.Phase != Phase_checking {
+		t.Fatalf("second Start_check = %+v, %v; want checking", second, err)
+	}
+	close(gate)
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for Start_check to reach Phase_ready")
+	}
+
+	if manifest_hits.Load() != 1 {
+		t.Fatalf("manifest hits = %d, want 1 (concurrent Start_check must deduplicate)", manifest_hits.Load())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Contains(phases, Phase_checking) || !slices.Contains(phases, Phase_downloading) || !slices.Contains(phases, Phase_ready) {
+		t.Fatalf("observed phases = %v; want checking, downloading, and ready", phases)
+	}
+	if snap := u.Status(); snap.Staged_version != "v1.1.0" || snap.Staged_size != int64(len(r.setup)) {
+		t.Fatalf("final Status() = %+v; want staged v1.1.0 with size %d", snap, len(r.setup))
+	}
+}
+
+func Test_apply_now_ignores_idle_and_is_idempotent(t *testing.T) {
+	public, private := new_key(t)
+	r := make_release(t, private, "v1.1.0", nil)
+	server := serve(t, &r, nil)
+	h := new_harness(t, "v1.0.0", []ed25519.PublicKey{public}, server.URL, "")
+	h.idle = false
+
+	if _, err := h.updater.Apply_now(); !errors.Is(err, Err_no_staged_update) {
+		t.Fatalf("Apply_now with nothing staged = %v, want Err_no_staged_update", err)
+	}
+	if _, err := h.updater.Check(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.updater.Set_auto_update(false); err != nil {
+		t.Fatal(err)
+	}
+
+	snap, err := h.updater.Apply_now()
+	if err != nil {
+		t.Fatalf("Apply_now() error = %v", err)
+	}
+	if snap.Phase != Phase_applying || len(h.applied) != 1 {
+		t.Fatalf("after Apply_now: phase=%s applied=%d; want applying and 1", snap.Phase, len(h.applied))
+	}
+	// Second Apply_now inside Swap_window is idempotent.
+	snap2, err := h.updater.Apply_now()
+	if err != nil || snap2.Phase != Phase_applying || len(h.applied) != 1 {
+		t.Fatalf("second Apply_now = %+v, %v, applied=%d; want idempotent applying", snap2, err, len(h.applied))
+	}
+}
+
+func Test_sanitize_error_strips_urls_and_ips(t *testing.T) {
+	err := errors.New("control plane 1: manifest: Get \"https://secret.example.com:8443/api/v1/app/update\": dial tcp 203.0.113.10:8443 and [2001:db8::1]:443: connectex: refused")
+	code, safe := sanitize_error(err)
+	if code != "check_failed" {
+		t.Fatalf("code = %q, want check_failed", code)
+	}
+	for _, secret := range []string{"secret.example.com", "203.0.113.10", "2001:db8::1"} {
+		if strings.Contains(safe, secret) {
+			t.Fatalf("sanitized error leaked %q: %q", secret, safe)
+		}
 	}
 }

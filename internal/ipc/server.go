@@ -466,6 +466,43 @@ func (h *conn_handler) dispatch(ctx context.Context, req Request, handlers *sync
 		result, err := service.Restore_services(ctx)
 		h.reply(req.Id, result, err)
 
+	case Command_update_status:
+		service, ok := h.update_service(req.Id)
+		if !ok {
+			return
+		}
+		result, err := service.Update_status(ctx)
+		h.reply(req.Id, result, err)
+
+	case Command_check_update:
+		service, ok := h.update_service(req.Id)
+		if !ok {
+			return
+		}
+		result, err := service.Check_update(ctx)
+		h.reply(req.Id, result, err)
+
+	case Command_apply_update:
+		service, ok := h.update_service(req.Id)
+		if !ok {
+			return
+		}
+		result, err := service.Apply_update(ctx)
+		h.reply(req.Id, result, err)
+
+	case Command_set_auto_update:
+		params, err := decode_params[Set_auto_update_params](req)
+		if err != nil {
+			h.respond_bad_request(req.Id, err)
+			return
+		}
+		service, ok := h.update_service(req.Id)
+		if !ok {
+			return
+		}
+		result, err := service.Set_auto_update(ctx, params)
+		h.reply(req.Id, result, err)
+
 	default:
 		h.write_response(Response{Type: Type_response, Id: req.Id, Ok: false,
 			Error: &Error_body{Code: Error_unknown_command, Message: fmt.Sprintf("unknown command %q", req.Command)}})
@@ -620,6 +657,10 @@ func error_body_for(err error) *Error_body {
 		return &Error_body{Code: Error_unknown_service, Message: err.Error()}
 	case errors.Is(err, Err_service_not_removable):
 		return &Error_body{Code: Error_not_removable, Message: err.Error()}
+	case errors.Is(err, Err_update_disabled):
+		return &Error_body{Code: Error_update_disabled, Message: err.Error()}
+	case errors.Is(err, Err_no_update):
+		return &Error_body{Code: Error_no_update, Message: err.Error()}
 	default:
 		return &Error_body{Code: Error_internal, Message: err.Error()}
 	}

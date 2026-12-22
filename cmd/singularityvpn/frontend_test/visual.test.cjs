@@ -115,6 +115,11 @@ describe('Visual & UI Layout Tests (Headless CDP)', () => {
     assert.ok(header.credits.x < header.account.x, 'Credits must be left of account');
     assert.ok(header.account.x < header.help.x, 'Account must be left of help');
     assert.ok(header.help.x < header.settings.x, 'Help must be left of settings');
+    const center = (b) => b.y + b.h / 2;
+    assert.ok(Math.abs(center(header.account) - center(header.help)) <= 1.5, 'Account and help must share vertical center');
+    assert.ok(Math.abs(center(header.help) - center(header.settings)) <= 1.5, 'Help and settings must share vertical center');
+    assert.ok(Math.abs(header.help.h - header.settings.h) <= 1, 'Help and settings must share height');
+    assert.equal(Math.round(header.help.h), 34, 'Header icon buttons must be 34px tall');
   });
 
   test('power button is circular and properly centered', async (t) => {
@@ -269,6 +274,13 @@ describe('Visual & UI Layout Tests (Headless CDP)', () => {
         await new Promise(r => setTimeout(r, 100));
         const settingsOpen = !document.getElementById('settings').hidden;
 
+        // Open update subpanel inside settings
+        document.getElementById('update-row').click();
+        await new Promise(r => setTimeout(r, 100));
+        const updatePanelOpen = !document.getElementById('update-panel').hidden;
+        document.getElementById('update-back').click();
+        await new Promise(r => setTimeout(r, 50));
+
         // Press Escape to close settings
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         await new Promise(r => setTimeout(r, 50));
@@ -277,6 +289,7 @@ describe('Visual & UI Layout Tests (Headless CDP)', () => {
           calls,
           serversOpen,
           settingsOpen,
+          updatePanelOpen,
           errors: window.page_errors || []
         };
       })()
@@ -286,5 +299,6 @@ describe('Visual & UI Layout Tests (Headless CDP)', () => {
     assert.ok(result.calls.includes('Connect'), 'Power click must invoke backend Connect');
     assert.ok(result.serversOpen, 'Clicking chip must open server popup');
     assert.ok(result.settingsOpen, 'Clicking settings must open settings popup');
+    assert.ok(result.updatePanelOpen, 'Clicking update row must open update panel');
   });
 });

@@ -51,6 +51,11 @@ type Manifest struct {
 	// plane; see docs/adr/0001-control-plane-address.md. Absent means
 	// unchanged, never none.
 	Control_planes []string `json:"control_planes,omitempty"`
+
+	// Control_plane_pins are optional RFC 7469-style SPKI SHA-256 pins
+	// ("sha256/<base64>") enforced on TLS connections to control planes.
+	// Absent means unchanged, never none.
+	Control_plane_pins []string `json:"control_plane_pins,omitempty"`
 }
 
 // Err_bad_signature is a manifest whose signature no trusted key accepts.

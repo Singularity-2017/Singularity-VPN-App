@@ -324,4 +324,79 @@ func Test_openvpn_needs_longer_than_the_default_to_connect(t *testing.T) {
 	if _, ok := p.(protocols.Transport_reporter); !ok {
 		t.Fatal("the adapter is not a Transport_reporter")
 	}
+	if _, ok := p.(protocols.Tcp_fallback); !ok {
+		t.Fatal("the adapter is not a Tcp_fallback")
+	}
+}
+
+func Test_prefer_tcp_remotes_reorders_tcp_before_udp(t *testing.T) {
+	reordered, ok := prefer_tcp_remotes([]byte(a_profile))
+	if !ok {
+		t.Fatal("prefer_tcp_remotes returned ok=false, want true")
+	}
+	if err := check_profile(reordered); err != nil {
+		t.Fatalf("reordered profile refused: %v", err)
+	}
+	text := string(reordered)
+	tcp_idx := strings.Index(text, "remote 192.0.2.10 508 tcp4")
+	udp_idx := strings.Index(text, "remote 192.0.2.10 50080 udp4")
+	if tcp_idx < 0 || udp_idx < 0 || tcp_idx > udp_idx {
+		t.Fatalf("tcp_idx=%d udp_idx=%d in:\n%s", tcp_idx, udp_idx, text)
+	}
+	if _, already := prefer_tcp_remotes(reordered); already {
+		t.Fatal("already-TCP-first profile reported ok=true")
+	}
+}
+
+func Test_adapter_writes_tcp_first_profile_when_preferred_or_switched(t *testing.T) {
+	profile_path := filepath.Join(t.TempDir(), "openvpn.ovpn")
+	var written []string
+	var next_proc *fake_process
+	adapter := New_adapter(func([]string) (process, error) {
+		data, err := os.ReadFile(profile_path)
+		if err != nil {
+			t.Fatalf("reading profile: %v", err)
+		}
+		written = append(written, string(data))
+		return next_proc, nil
+	}, func() (device, error) { return &fake_device{}, nil }, "Singularity OpenVPN", profile_path, nil)
+
+	next_proc = new_fake_process("UDPv4 link remote: [AF_INET]192.0.2.10:50080", "Initialization Sequence Completed")
+	if err := adapter.Connect(context.Background(), protocols.Connection_config{Node_id: "de-01", Protocol: Name, Data: []byte(a_profile)}); err != nil {
+		t.Fatalf("first Connect = %v", err)
+	}
+	if !adapter.Prefer_tcp_on("de-01") {
+		t.Fatal("Prefer_tcp_on(de-01) = false, want true")
+	}
+	if adapter.Prefer_tcp_on("de-01") {
+		t.Fatal("Prefer_tcp_on(de-01) second time = true, want false")
+	}
+	_ = adapter.Disconnect(context.Background())
+
+	next_proc = new_fake_process("TCPv4_CLIENT link remote: [AF_INET]192.0.2.10:508", "Initialization Sequence Completed")
+	if err := adapter.Connect(context.Background(), protocols.Connection_config{Node_id: "de-01", Protocol: Name, Data: []byte(a_profile)}); err != nil {
+		t.Fatalf("second Connect = %v", err)
+	}
+	if len(written) != 2 {
+		t.Fatalf("wrote %d profiles, want 2", len(written))
+	}
+	if strings.Index(written[0], "udp4") > strings.Index(written[0], "tcp4") {
+		t.Fatalf("first profile unexpectedly TCP-first:\n%s", written[0])
+	}
+	if strings.Index(written[1], "tcp4") > strings.Index(written[1], "udp4") {
+		t.Fatalf("second profile not TCP-first:\n%s", written[1])
+	}
+	if adapter.Status().Detail != "over TCP" {
+		t.Fatalf("Status.Detail = %q, want over TCP", adapter.Status().Detail)
+	}
+	_ = adapter.Disconnect(context.Background())
+
+	next_proc = new_fake_process("TCP connection established with [AF_INET]192.0.2.10:508", "Initialization Sequence Completed")
+	if err := adapter.Connect(context.Background(), protocols.Connection_config{Node_id: "de-02", Protocol: Name, Data: []byte(a_profile), Prefer_tcp: true}); err != nil {
+		t.Fatalf("third Connect with Prefer_tcp = %v", err)
+	}
+	if strings.Index(written[2], "tcp4") > strings.Index(written[2], "udp4") {
+		t.Fatalf("Prefer_tcp profile not TCP-first:\n%s", written[2])
+	}
+	_ = adapter.Disconnect(context.Background())
 }

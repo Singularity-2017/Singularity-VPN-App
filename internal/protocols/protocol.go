@@ -13,10 +13,12 @@ import (
 // type exists at all is so that adding a protocol changes nothing in the
 // state machine that drives it.
 type Connection_config struct {
-	Node_id  string
-	Protocol string
-	Data     []byte
-	Split    Split
+	Node_id    string
+	Protocol   string
+	Data       []byte
+	Split      Split
+	Prefer_tcp bool
+	Route      string
 }
 
 // Split says what the tunnel carries. The zero value is the whole machine,
@@ -99,6 +101,13 @@ type Transport_reporter interface {
 // keeps its own limit; this only lifts the per-protocol one.
 type Connect_budgeter interface {
 	Connect_budget() time.Duration
+}
+
+// Tcp_fallback is optional: a protocol whose profile carries both UDP
+// and TCP endpoints implements it so a connection that keeps dropping
+// over UDP can rebuild over TCP on the same node before leaving it.
+type Tcp_fallback interface {
+	Prefer_tcp_on(node_id string) bool
 }
 
 // Whole_machine is implemented by a protocol that carries the whole

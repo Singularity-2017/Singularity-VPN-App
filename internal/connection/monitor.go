@@ -37,6 +37,12 @@ func (m *Manager) monitor_tick(ctx context.Context, now time.Time) {
 	}
 	defer m.op_mu.Unlock()
 	current := m.get_state()
+	if current == State_failed {
+		if m.auto_retry_due(now) {
+			m.attempt_auto_reconnect(ctx, now)
+		}
+		return
+	}
 	if current != State_connected && current != State_degraded {
 		return
 	}

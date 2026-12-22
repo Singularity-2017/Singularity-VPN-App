@@ -21,6 +21,7 @@ const (
 	Kind_switch_failed        Kind = "switch_failed"
 	Kind_diagnostic_completed Kind = "diagnostic_completed"
 	Kind_better_option        Kind = "better_option_available"
+	Kind_update_changed       Kind = "update_changed"
 	Kind_error                Kind = "error"
 )
 

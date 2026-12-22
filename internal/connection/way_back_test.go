@@ -181,3 +181,96 @@ func Test_a_switch_a_person_asked_for_does_not_end_on_the_way_back(t *testing.T)
 		t.Fatalf("state %v; want failed, not quietly back on wireguard", state)
 	}
 }
+
+func Test_target_that_failed_attempt_is_not_retried_on_degraded_after_cooldown(t *testing.T) {
+	env := new_test_env(t)
+	env.store.state.Client_id = "client-1"
+	env.protocols.by_name["openvpn"] = &fake_protocol{name: "openvpn"}
+	env.control_plane.recommend_result = api.Recommendation{
+		Node_id:      "de-01",
+		Protocol:     "openvpn",
+		Alternatives: []api.Alternative{{Node: "de-01", Protocol: "wireguard"}},
+	}
+	env.protocol.connect_err = errors.New("verification: nothing is reachable")
+	manager := env.build()
+	if err := manager.Connect(context.Background(), Connect_request{Mode: Mode_auto}); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	for range 5 {
+		drop(env, manager, 2*time.Minute)
+	}
+	if env.protocol.connect_calls != 1 {
+		t.Fatalf("wireguard connect_calls = %d, want 1", env.protocol.connect_calls)
+	}
+	if got := protocol_now(t, manager); got != "openvpn" {
+		t.Fatalf("ended on %s; want openvpn", got)
+	}
+	// Advance past cooldown and unstable_gap; repeated drops or sustained degradation must not retry wireguard.
+	env.protocol.connect_err = nil
+	manager.Tick(context.Background(), env.clock.advance(2*time.Hour))
+	for range 5 {
+		drop(env, manager, 2*time.Minute)
+	}
+	env.prober.set([]prober_response{{sample: diagnostics.Sample{Tunnel_up: true, Internet_ok: true, Packet_loss: 0.5}}})
+	manager.Tick(context.Background(), env.clock.advance(time.Minute))
+	manager.Tick(context.Background(), env.clock.advance(5*time.Second))
+	manager.Tick(context.Background(), env.clock.advance(20*time.Second))
+	if env.protocol.connect_calls != 1 {
+		t.Fatalf("wireguard connect_calls after cooldown = %d, want 1 (stayed in did_not_hold)", env.protocol.connect_calls)
+	}
+}
+
+func Test_degraded_escalation_skips_evidence_failing_target_and_keeps_way_back(t *testing.T) {
+	// Part 1: Do not tear down working openvpn for wireguard with failing evidence.
+	env := new_test_env(t)
+	env.protocols.by_name["openvpn"] = &fake_protocol{name: "openvpn"}
+	env.store.state.Client_id = "client-1"
+	env.control_plane.recommend_result = api.Recommendation{
+		Node_id:      "de-01",
+		Protocol:     "openvpn",
+		Alternatives: []api.Alternative{{Node: "de-01", Protocol: "wireguard"}},
+		Evidence: []api.Connection_evidence{
+			{Node_id: "de-01", Protocol: "wireguard", Mode: "full", Source: "app", Attempts: 4, Failures: 4},
+		},
+	}
+	manager := env.build()
+	if err := manager.Connect(context.Background(), Connect_request{Mode: Mode_auto}); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	env.prober.set([]prober_response{{sample: diagnostics.Sample{Tunnel_up: true, Internet_ok: true, Packet_loss: 0.5}}})
+	manager.Tick(context.Background(), env.clock.advance(40*time.Second))
+	manager.Tick(context.Background(), env.clock.advance(5*time.Second))
+	manager.Tick(context.Background(), env.clock.advance(20*time.Second))
+	if env.protocol.connect_calls != 0 || protocol_now(t, manager) != "openvpn" {
+		t.Fatalf("wireguard connect_calls=%d current=%s; want openvpn kept without trying failing evidence target", env.protocol.connect_calls, protocol_now(t, manager))
+	}
+
+	// Part 2: When Reason_degraded moves to nl-02 before hold_time, m.current is in held so losing nl-02 returns to openvpn@de-01.
+	env2 := new_test_env(t)
+	env2.protocols.by_name["openvpn"] = &fake_protocol{name: "openvpn"}
+	env2.store.state.Client_id = "client-1"
+	env2.control_plane.recommend_result = api.Recommendation{
+		Node_id:      "de-01",
+		Protocol:     "openvpn",
+		Alternatives: []api.Alternative{{Node: "nl-02", Protocol: "wireguard"}},
+	}
+	manager2 := env2.build()
+	if err := manager2.Connect(context.Background(), Connect_request{Mode: Mode_auto}); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	env2.prober.set([]prober_response{{sample: diagnostics.Sample{Tunnel_up: true, Internet_ok: true, Packet_loss: 0.5}}})
+	manager2.Tick(context.Background(), env2.clock.advance(40*time.Second)) // stable_since >= 30s, enters blip
+	manager2.Tick(context.Background(), env2.clock.advance(5*time.Second))  // enters degraded
+	manager2.Tick(context.Background(), env2.clock.advance(20*time.Second)) // window elapsed -> switches to nl-02
+	if got := protocol_now(t, manager2); got != "wireguard" {
+		t.Fatalf("after Reason_degraded moved to %s; want wireguard on nl-02", got)
+	}
+	// Now nl-02 dies before hold_time -> go_back must return to openvpn@de-01.
+	env2.protocol.connect_err = errors.New("no handshake")
+	env2.prober.set([]prober_response{{sample: diagnostics.Sample{Tunnel_up: false}}, {sample: healthy_sample}})
+	manager2.Tick(context.Background(), env2.clock.advance(10*time.Second))
+	session, ok := manager2.Session()
+	if !ok || session.Node_id != "de-01" || session.Protocol != "openvpn" {
+		t.Fatalf("session=%+v ok=%v; want returned to openvpn on de-01", session, ok)
+	}
+}

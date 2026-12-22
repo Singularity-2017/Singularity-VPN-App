@@ -65,3 +65,26 @@ func Test_verify_stops_settling_when_its_context_ends(t *testing.T) {
 		t.Fatal("Verify() returned before its context ended")
 	}
 }
+
+func Test_verify_rejects_majority_failed_attempts(t *testing.T) {
+	for _, tc := range []struct {
+		loss    float64
+		wantErr bool
+	}{
+		{0.0, false},
+		{0.25, false},
+		{0.50, false},
+		{0.75, true},
+		{1.0, true},
+	} {
+		prober := &fixed_prober{sample: Sample{Tunnel_up: true, Internet_ok: true, Packet_loss: tc.loss}}
+		err := Verify(context.Background(), prober)
+		if (err != nil) != tc.wantErr {
+			t.Errorf("Verify(loss=%v) err = %v, wantErr = %v", tc.loss, err, tc.wantErr)
+		}
+	}
+}
+
+type fixed_prober struct{ sample Sample }
+
+func (f *fixed_prober) Probe(context.Context) (Sample, error) { return f.sample, nil }

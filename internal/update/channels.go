@@ -25,6 +25,9 @@ type Channel struct {
 	// setup is fetched from it first whenever it answered the same check
 	// with the chosen version.
 	prefer bool
+	// is_control_plane marks channels pointing at the control plane itself so
+	// SPKI TLS pins are enforced only on control plane requests, never mirrors.
+	is_control_plane bool
 }
 
 // Control_plane_channel is the control plane's own release endpoints. It
@@ -40,6 +43,7 @@ func Control_plane_channel(base string, number int) Channel {
 		artifact: func(_, file string) string {
 			return base + "/api/v1/app/download?file=" + url.QueryEscape(file)
 		},
+		is_control_plane: true,
 	}
 }
 
@@ -120,7 +124,7 @@ func get(ctx context.Context, client *http.Client, url string, limit int64) ([]b
 // channel is tried within a minute rather than at the end of the overall
 // deadline. That is what throttling by DPI usually looks like: the first
 // few kilobytes arrive, then the connection is held open and starved.
-func download(ctx context.Context, client *http.Client, url string, want Artifact, path string, stall time.Duration) error {
+func download(ctx context.Context, client *http.Client, url string, want Artifact, path string, stall time.Duration, on_progress func(downloaded, total int64)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -139,7 +143,20 @@ func download(ctx context.Context, client *http.Client, url string, want Artifac
 	var stalled atomic.Bool
 	watchdog := time.AfterFunc(stall, func() { stalled.Store(true); cancel() })
 	defer watchdog.Stop()
-	body := &progress_reader{r: resp.Body, progress: func() { watchdog.Reset(stall) }}
+	var last_report time.Time
+	body := &progress_reader{
+		r: resp.Body,
+		progress: func(total_read int64) {
+			watchdog.Reset(stall)
+			if on_progress != nil {
+				now := time.Now()
+				if last_report.IsZero() || now.Sub(last_report) >= 200*time.Millisecond {
+					last_report = now
+					on_progress(total_read, want.Size)
+				}
+			}
+		},
+	}
 
 	temp := path + ".part"
 	file, err := os.Create(temp)
@@ -152,6 +169,9 @@ func download(ctx context.Context, client *http.Client, url string, want Artifac
 	complete := close_err == nil && written == want.Size && hex.EncodeToString(hash.Sum(nil)) == want.Sha256
 	switch {
 	case complete:
+		if on_progress != nil {
+			on_progress(written, want.Size)
+		}
 		// Every byte the manifest describes arrived and matches; a
 		// connection that then hung instead of closing owes nothing more.
 	case stalled.Load():
@@ -176,13 +196,15 @@ func download(ctx context.Context, client *http.Client, url string, want Artifac
 // progress_reader calls progress whenever a read delivers something.
 type progress_reader struct {
 	r        io.Reader
-	progress func()
+	written  int64
+	progress func(total_read int64)
 }
 
 func (p *progress_reader) Read(b []byte) (int, error) {
 	n, err := p.r.Read(b)
 	if n > 0 {
-		p.progress()
+		p.written += int64(n)
+		p.progress(p.written)
 	}
 	return n, err
 }

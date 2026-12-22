@@ -88,6 +88,8 @@ func main() {
 	case "servers":
 		no_args(command, args)
 		run = run_servers
+	case "update":
+		run = parse_update(args)
 	default:
 		usage()
 		os.Exit(exit_usage)
@@ -126,6 +128,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, "  svpn-ctl games --none                  carry the whole machine again")
 	fmt.Fprintln(os.Stderr, "  svpn-ctl tunnel                        the tunnel mode: vpn or antizapret")
 	fmt.Fprintln(os.Stderr, "  svpn-ctl tunnel vpn|antizapret         choose it; a tunnel that is up is rebuilt")
+	fmt.Fprintln(os.Stderr, "  svpn-ctl update [status|check|apply|auto on|off]")
 }
 
 func usage_error(format string, args ...any) {
@@ -417,7 +420,7 @@ func run_events(ctx context.Context, client *ipc.Client) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "listening; Ctrl+C to stop.")
+	fmt.Println("listening; Ctrl+C to stop.")
 	for {
 		select {
 		case <-ctx.Done():
@@ -435,5 +438,92 @@ func run_events(ctx context.Context, client *ipc.Client) error {
 			}
 			fmt.Println(line)
 		}
+	}
+}
+
+func parse_update(args []string) func(ctx context.Context, client *ipc.Client) error {
+	sub := "status"
+	if len(args) > 0 {
+		sub = args[0]
+	}
+	switch sub {
+	case "status":
+		if len(args) > 1 {
+			usage_error("update status takes no extra arguments")
+		}
+		return func(ctx context.Context, client *ipc.Client) error {
+			ctx, cancel := with_timeout(ctx)
+			defer cancel()
+			s, err := client.Update_status(ctx)
+			if err != nil {
+				return err
+			}
+			print_update_status(s)
+			return nil
+		}
+	case "check":
+		if len(args) > 1 {
+			usage_error("update check takes no extra arguments")
+		}
+		return func(ctx context.Context, client *ipc.Client) error {
+			ctx, cancel := with_timeout(ctx)
+			defer cancel()
+			s, err := client.Check_update(ctx)
+			if err != nil {
+				return err
+			}
+			print_update_status(s)
+			return nil
+		}
+	case "apply":
+		if len(args) > 1 {
+			usage_error("update apply takes no extra arguments")
+		}
+		return func(ctx context.Context, client *ipc.Client) error {
+			ctx, cancel := with_timeout(ctx)
+			defer cancel()
+			s, err := client.Apply_update(ctx)
+			if err != nil {
+				return err
+			}
+			print_update_status(s)
+			return nil
+		}
+	case "auto":
+		if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
+			usage_error("update auto expects 'on' or 'off'")
+		}
+		enabled := args[1] == "on"
+		return func(ctx context.Context, client *ipc.Client) error {
+			ctx, cancel := with_timeout(ctx)
+			defer cancel()
+			s, err := client.Set_auto_update(ctx, ipc.Set_auto_update_params{Enabled: enabled})
+			if err != nil {
+				return err
+			}
+			print_update_status(s)
+			return nil
+		}
+	default:
+		usage_error("unknown update subcommand %q", sub)
+		return nil
+	}
+}
+
+func print_update_status(s ipc.Update_status) {
+	fmt.Printf("enabled:     %v\n", s.Enabled)
+	fmt.Printf("auto_update: %v\n", s.Auto_update)
+	fmt.Printf("phase:       %s\n", s.Phase)
+	if s.Current_version != "" {
+		fmt.Printf("current:     %s\n", s.Current_version)
+	}
+	if s.Staged_version != "" {
+		fmt.Printf("staged:      %s (urgent=%v)\n", s.Staged_version, s.Staged_urgent)
+	}
+	if s.Last_checked_at != nil {
+		fmt.Printf("checked_at:  %s\n", s.Last_checked_at.Local().Format(time.DateTime))
+	}
+	if s.Last_error_code != "" {
+		fmt.Printf("error:       %s\n", s.Last_error_code)
 	}
 }

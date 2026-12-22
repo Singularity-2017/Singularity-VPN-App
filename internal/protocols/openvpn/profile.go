@@ -203,6 +203,68 @@ func check_profile(data []byte) error {
 	return nil
 }
 
+// prefer_tcp_remotes reorders top-level remote directives in an OpenVPN profile
+// so TCP endpoints come before UDP ones while keeping UDP endpoints as a
+// fallback. It returns (reordered, true) when both transports are present and
+// at least one UDP remote precedes a TCP remote.
+func prefer_tcp_remotes(data []byte) ([]byte, bool) {
+	lines := strings.Split(string(data), "\n")
+	var (
+		block     string
+		slots     []int
+		tcp_lines []string
+		udp_lines []string
+		saw_udp   bool
+		reorder   bool
+	)
+	for i, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if block != "" {
+			if len(line) >= len(block)+2 && strings.EqualFold(line[:len(block)+2], "</"+block) {
+				block = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "</") {
+			continue
+		}
+		if strings.HasPrefix(line, "<") && strings.HasSuffix(line, ">") {
+			block = strings.ToLower(strings.TrimSuffix(strings.TrimPrefix(line, "<"), ">"))
+			continue
+		}
+		fields := tokens(line)
+		if len(fields) < 4 {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimPrefix(fields[0], "--"), "remote") {
+			continue
+		}
+		proto := strings.ToLower(fields[3])
+		switch {
+		case strings.HasPrefix(proto, "tcp"):
+			if saw_udp {
+				reorder = true
+			}
+			slots = append(slots, i)
+			tcp_lines = append(tcp_lines, raw)
+		case strings.HasPrefix(proto, "udp"):
+			saw_udp = true
+			slots = append(slots, i)
+			udp_lines = append(udp_lines, raw)
+		}
+	}
+	if !reorder || len(tcp_lines) == 0 || len(udp_lines) == 0 {
+		return data, false
+	}
+	ordered := make([]string, 0, len(slots))
+	ordered = append(ordered, tcp_lines...)
+	ordered = append(ordered, udp_lines...)
+	for k, slot := range slots {
+		lines[slot] = ordered[k]
+	}
+	return []byte(strings.Join(lines, "\n")), true
+}
+
 // phase is how far openvpn.exe got, read from its log.
 type phase int
 
@@ -248,7 +310,9 @@ func (p *progress) read(line string) {
 		p.advance(phase_answered)
 	case strings.Contains(line, "TCP connection established with"),
 		strings.Contains(line, "Attempting to establish TCP connection with"),
-		strings.Contains(line, "TCP_CLIENT link remote"):
+		strings.Contains(line, "TCP_CLIENT link remote"),
+		strings.Contains(line, "TCPv4_CLIENT link remote"),
+		strings.Contains(line, "TCPv6_CLIENT link remote"):
 		p.transport = "TCP"
 		p.advance(phase_trying)
 	case strings.Contains(line, "UDPv4 link remote"),

@@ -38,6 +38,7 @@ const (
 	Code_internal_error           = "INTERNAL_ERROR"
 	Code_snapshot_changed         = "SNAPSHOT_CHANGED"
 	Code_device_token_cannot_mint = "DEVICE_TOKEN_CANNOT_MINT"
+	Code_relay_unavailable        = "RELAY_UNAVAILABLE"
 )
 
 // Is_code reports whether err is an *Error carrying the given control-plane

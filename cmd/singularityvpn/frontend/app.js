@@ -89,6 +89,9 @@
   let analysis = null;  // the last block analysis; null until there is one
   let analysis_request = 0; // the newest analysis call; an older answer is dropped
   let main_active = false;  // the main screen is showing; set on the way in
+  let was_service_running = false;
+  let servers_attempt_at = 0;
+  let servers_tried_up = false;
   let expanded = wide_query.matches;
 
   const servers_ui = window.servers_ui;
@@ -96,6 +99,7 @@
   const short_name = (name, raw_country, city) => servers_ui.short_name(name, raw_country, city);
   const flag_into = (el, code) => servers_ui.flag_into(el, code);
   const server_by_id = (id) => servers_ui.server_by_id(id);
+  const node_info = (id) => servers_ui.node_info ? servers_ui.node_info(id) : servers_ui.server_by_id(id);
   const node_label = (id) => servers_ui.node_label(id);
   const load_servers = () => servers_ui.load_servers();
   const render_server_menu = () => servers_ui.render_server_menu();
@@ -240,11 +244,33 @@
     apply_theme();
     if (!view) { show_screen("screen-wait"); return; }
     if (view.error && view.error.code === "untrusted_pipe") { show_screen("screen-untrusted"); return; }
-    if (!view.service_running) { show_screen("screen-service"); return; }
+    if (!view.service_running) {
+      was_service_running = false;
+      if (window.update_ui && window.update_ui.is_applying()) {
+        const ver = window.update_ui.applying_version();
+        set_text("wait-message", "Устанавливается обновление" + (ver ? " " + ver : "") + "… Служба перезапускается.");
+        show_screen("screen-wait");
+        return;
+      }
+      set_text("wait-message", "Связываемся со службой…");
+      show_screen("screen-service");
+      return;
+    }
+    set_text("wait-message", "Связываемся со службой…");
+    if (!was_service_running) {
+      was_service_running = true;
+      load_version();
+      if (window.update_ui) window.update_ui.load();
+    }
     const status = view.status;
     if (!status) { show_screen("screen-wait"); return; }
-    if (!status.signed_in) { show_screen("screen-signin"); return; }
+    if (!status.signed_in) {
+      show_screen("screen-signin");
+      if (window.update_ui) window.update_ui.render();
+      return;
+    }
     show_screen("screen-main");
+    if (window.update_ui) window.update_ui.render();
     if (!main_active) { main_active = true; load_analysis(); servers_ui.background_ping(main_active); }
     if (strategy === null && !strategy_unsupported) load_strategy();
     if (tunnel === null && !tunnel_unsupported) load_tunnel();
@@ -252,6 +278,8 @@
 
     const st = status.state;
     const up = st === "connected" || st === "degraded";
+    if (status.session_id && status.node_id && servers_ui.remember_node) servers_ui.remember_node(status);
+    ensure_servers(up);
     const moving = st === "connecting" || st === "switching" || st === "disconnecting";
     // A game that is on gets its ping measured while connected; read it
     // again every few seconds.
@@ -322,7 +350,8 @@
   let fitted_layout = "";
   function fit_height_when_layout_changes() {
     if (expanded) { fitted_layout = ""; return; }
-    const layout = [gamer, games ? games.length : -1, journal_ui.is_compact()].join("|");
+    const banner_open = $("update-banner") ? !$("update-banner").hidden : false;
+    const layout = [gamer, games ? games.length : -1, journal_ui.is_compact(), banner_open].join("|");
     if (layout === fitted_layout) return;
     fitted_layout = layout;
     setTimeout(fit_height, 0);
@@ -337,6 +366,15 @@
     if (needed > 0) app.Set_window_height(needed);
   }
 
+  function ensure_servers(up) {
+    if (servers_ui.get_servers() !== null) return;
+    const now = Date.now();
+    if (servers_attempt_at !== 0 && !(up && !servers_tried_up) && now - servers_attempt_at < 15000) return;
+    servers_attempt_at = now;
+    servers_tried_up = !!up;
+    load_servers().then((answer) => { if (answer && !answer.error) render(); });
+  }
+
   // render_chip: what it is connected to; otherwise what was picked;
   // otherwise the country automatic choice is held to, or none. The flag and
   // the country lead, the server's own name follows small, without the
@@ -344,19 +382,23 @@
   function render_chip(status, s, auto, up) {
     let code = "", title = "", sub = [], server = "";
     if (status.session_id) {
-      const c = country_of(status.country);
+      const info = node_info(status.node_id) || {};
+      const raw_country = status.country || info.country || "";
+      const raw_name = status.node_name || info.name || "";
+      const raw_city = status.city || info.city || "";
+      const c = country_of(raw_country);
       code = c.code;
-      title = c.name || status.node_name || status.node_id;
-      server = c.name ? short_name(status.node_name, status.country, status.city) : "";
+      title = c.name || raw_name || node_label(status.node_id);
+      server = c.name ? short_name(raw_name, raw_country, raw_city) : "";
       if (server) sub.push(server);
       const protocol = protocol_names[status.protocol] || status.protocol || "";
       if (protocol) sub.push(protocol);
     } else if (!auto) {
-      const picked = server_by_id(s.node_id);
+      const picked = node_info(s.node_id);
       if (picked) {
         const c = country_of(picked.country);
         code = c.code;
-        title = c.name || picked.name || picked.node_id;
+        title = c.name || picked.name || node_label(picked.node_id);
         server = c.name ? short_name(picked.name, picked.country, picked.city) : "";
         if (server) sub.push(server);
       } else {
@@ -380,9 +422,18 @@
     badge.hidden = strategy === null || !auto;
     badge.className = "chip-badge auto";
     badge.textContent = s.country ? "Авто" : "Авто · страна";
+    const default_pin = servers_ui ? servers_ui.get_default_pinned() : true;
+    const click_hint = default_pin
+      ? "Обычный щелчок по серверу в списке закрепит его, Ctrl+щелчок — сделает предпочтительным."
+      : "Обычный щелчок по серверу в списке сделает его предпочтительным, Ctrl+щелчок — закреплённым.";
     badge.dataset.tip = s.country
-      ? "Сервер в этой стране выбирается автоматически и меняется, если перестал работать. Обычный щелчок по серверу в списке сделает его предпочтительным, Ctrl+щелчок — закреплённым."
-      : "Страна и сервер выбираются автоматически и меняются, если сервер перестал работать. Обычный щелчок по серверу в списке сделает его предпочтительным, Ctrl+щелчок — закреплённым.";
+      ? "Сервер в этой стране выбирается автоматически и меняется, если перестал работать. " + click_hint
+      : "Страна и сервер выбираются автоматически и меняются, если сервер перестал работать. " + click_hint;
+    const show_relay = Boolean(title && status.session_id && status.route === "relay");
+    const relay_badge = $("chip-relay");
+    if (relay_badge) relay_badge.hidden = !show_relay;
+    const server_stack = $("server-stack");
+    if (server_stack) server_stack.classList.toggle("has-relay", show_relay);
     $("chip").classList.toggle("auto", auto && strategy !== null);
     flag_into($("chip-flag"), code);
     set_text("place", title);
@@ -598,7 +649,6 @@
     if (answer && answer.error && answer.error.code === "unknown_command") strategy_unsupported = true;
     if (answer && answer.strategy) {
       strategy = answer.strategy;
-      if (strategy.node_id && servers_ui.get_servers() === null) load_servers().then(render);
       render();
     }
   }
@@ -904,6 +954,22 @@
     show_level("settings", "settings-main");
     open_pop("settings", "settings-button");
     load_version();
+    if (window.update_ui) {
+      window.update_ui.render();
+      window.update_ui.load();
+    }
+  }
+
+  function open_settings_update() {
+    close_pops();
+    render_themes();
+    show_level("settings", "update-panel");
+    open_pop("settings", "settings-button");
+    load_version();
+    if (window.update_ui) {
+      window.update_ui.render();
+      window.update_ui.load();
+    }
   }
 
   // --- profiles ---------------------------------------------------------------
@@ -1332,6 +1398,8 @@
     show_error("signin-error", outcome);
     strategy = null;
     tunnel = null;
+    servers_attempt_at = 0;
+    servers_tried_up = false;
     servers_ui.reset();
     await refresh();
   }
@@ -1343,6 +1411,8 @@
     show_error("action-error", outcome);
     strategy = null;
     tunnel = null;
+    servers_attempt_at = 0;
+    servers_tried_up = false;
     servers_ui.reset();
     await refresh();
   }
@@ -1371,11 +1441,16 @@
   // report_place is where the failures happened, in the words of the chip.
   function report_place(status) {
     if (!status.session_id) return "";
-    const c = country_of(status.country);
-    const short = c.name ? short_name(status.node_name, status.country, status.city) : "";
-    const server = c.name ? c.name + (short ? " · " + short : "") : status.node_name || "";
+    const info = node_info(status.node_id) || {};
+    const raw_country = status.country || info.country || "";
+    const raw_name = status.node_name || info.name || "";
+    const raw_city = status.city || info.city || "";
+    const c = country_of(raw_country);
+    const short = c.name ? short_name(raw_name, raw_country, raw_city) : "";
+    const server = c.name ? c.name + (short ? " · " + short : "") : raw_name || (status.node_id ? node_label(status.node_id) : "");
     const mode = { antizapret: "Антизапрет", vpn: "VPN", games: "только игры" }[status.tunnel] || "";
-    return "Сервер: " + [server, protocol_label(status.protocol), mode].filter(Boolean).join(", ");
+    const route = status.route === "relay" ? "через релей" : "";
+    return "Сервер: " + [server, protocol_label(status.protocol), mode, route].filter(Boolean).join(", ");
   }
 
   // failing_place names where the problem the journal shows since the last
@@ -1474,6 +1549,15 @@
     }, show_level);
     $("statistics-row").addEventListener("click", () => show_level("settings", "statistics-panel"));
     $("statistics-back").addEventListener("click", () => show_level("settings", "settings-main"));
+    $("update-row").addEventListener("click", () => {
+      show_level("settings", "update-panel");
+      if (window.update_ui) {
+        window.update_ui.render();
+        window.update_ui.load();
+      }
+    });
+    $("update-back").addEventListener("click", () => show_level("settings", "settings-main"));
+    $("version").addEventListener("click", open_settings_update);
     $("about-row").addEventListener("click", () => { window.about_ui.render($("about-body"), app_version, ago, about_store); show_level("settings", "about-panel"); });
     $("about-back").addEventListener("click", () => show_level("settings", "settings-main"));
     $("blocks-line").addEventListener("click", () => {
@@ -1538,11 +1622,26 @@
       }
     });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") { close_pops(); if (window.tips_ui) window.tips_ui.hide(); } });
-    window.runtime.EventsOn("changed", () => { refresh(); reread_analysis(); });
+    window.runtime.EventsOn("changed", () => {
+      refresh();
+      reread_analysis();
+      if (window.update_ui) window.update_ui.load();
+    });
     // Events cover state changes; the poll picks up new measurements, which
     // the service takes on its own schedule without announcing them.
     setInterval(refresh, 3000);
     setInterval(tick_times, 1000);
+    if (window.update_ui) {
+      window.update_ui.init({
+        ago,
+        full_date,
+        ask,
+        get_status: () => (view && view.status) || {},
+        is_in_match: () => in_match,
+        open_settings_update,
+        on_change: () => { render(); fit_height_when_layout_changes(); }
+      });
+    }
     servers_ui.init({
       get_strategy: () => strategy,
       get_status: () => (view && view.status) || {},
@@ -1558,6 +1657,7 @@
       get_reported_at: () => reported_at,
       get_games: () => games,
       get_servers_count: () => servers_ui.get_servers() ? servers_ui.get_servers().length : -1,
+      get_servers_version: () => servers_ui.get_servers_version ? servers_ui.get_servers_version() : -1,
       load_servers: () => load_servers(),
       render_parent: () => render()
     });
@@ -1566,6 +1666,7 @@
     const app = backend();
     if (app && typeof app.Stick_to_edges === "function") app.Stick_to_edges();
     load_gamer().then(() => { if (view) render(); });
+    if (window.update_ui) window.update_ui.load();
     refresh();
   }
 

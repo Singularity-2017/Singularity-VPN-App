@@ -43,10 +43,14 @@ func prefer_obfuscated(targets []recovery.Target) []recovery.Target {
 func (m *Manager) spoken_target(recommendation api.Recommendation) (recovery.Target, *Fault) {
 	states := make([]string, 0, len(recommendation.Alternatives))
 	for _, alt := range recommendation.Alternatives {
-		states = append(states, alt.Protocol+"@"+alt.Node+"="+alt.State)
+		label := alt.Protocol + "@" + alt.Node
+		if alt.Route != "" {
+			label += "[" + alt.Route + "]"
+		}
+		states = append(states, label+"="+alt.State)
 	}
 	m.logger.Info("control plane recommendation", "node_id", recommendation.Node_id,
-		"protocol", recommendation.Protocol, "reason", recommendation.Reason, "alternatives", strings.Join(states, " "))
+		"protocol", recommendation.Protocol, "route", recommendation.Route, "reason", recommendation.Reason, "alternatives", strings.Join(states, " "))
 
 	// A hard-pinned server must be honored; if it is not present in the
 	// response, reject the recommendation instead of connecting elsewhere.
@@ -73,7 +77,7 @@ func (m *Manager) spoken_target(recommendation api.Recommendation) (recovery.Tar
 	offered := m.unfrozen(recommendation.Alternatives)
 	recommended_frozen := false
 	for _, alt := range recommendation.Alternatives {
-		if alt.Node == recommended.Node_id && alt.Protocol == recommended.Protocol && alt.State == state_frozen {
+		if alt.Node == recommended.Node_id && alt.Protocol == recommended.Protocol && alt.State == state_frozen && alt.Route != route_relay {
 			recommended_frozen = true
 		}
 	}
@@ -252,6 +256,7 @@ func (m *Manager) recommend_request() api.Recommend_request {
 		Route:             s.Route,
 		Client_id:         m.local_state.Client_id,
 		Preferred_node_id: s.Node_id,
+		Routes:            true,
 	}
 	if s.Pinned {
 		request.Node_id = s.Node_id
@@ -305,7 +310,7 @@ func (m *Manager) recovery_offers(recommendation api.Recommendation, chosen reco
 	primary := recovery.Target{Node_id: recommendation.Node_id, Protocol: recommendation.Protocol}
 	frozen_primary := false
 	for _, alt := range recommendation.Alternatives {
-		if alt.Node == primary.Node_id && alt.Protocol == primary.Protocol && alt.State == state_frozen {
+		if alt.Node == primary.Node_id && alt.Protocol == primary.Protocol && alt.State == state_frozen && alt.Route != route_relay {
 			frozen_primary = true
 		}
 	}

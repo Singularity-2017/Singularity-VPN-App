@@ -8,6 +8,7 @@ import (
 
 	"singularity-vpn-app/internal/api"
 	"singularity-vpn-app/internal/diagnostics"
+	"singularity-vpn-app/internal/protocols"
 	"singularity-vpn-app/internal/recovery"
 )
 
@@ -284,5 +285,181 @@ func Test_severe_udp_loss_counts_as_connection_drops(t *testing.T) {
 	}
 	if got := protocol_now(t, manager); got != "openvpn" {
 		t.Fatalf("severe UDP loss left connection on %s; want openvpn", got)
+	}
+}
+
+func Test_single_syn_resend_and_mild_udp_loss_do_not_hold_degraded_or_drop(t *testing.T) {
+	env, manager := dropping_env(t)
+	samples := []diagnostics.Sample{
+		{Tunnel_up: true, Internet_ok: true, Resent: 0.25, Rtt: 50 * time.Millisecond},
+		{Tunnel_up: true, Internet_ok: true, Udp_measured: true, Udp_loss: 1.0 / 8, Rtt: 50 * time.Millisecond},
+	}
+	for _, s := range samples {
+		env.prober.set([]prober_response{{sample: s}})
+		for range 6 {
+			manager.Tick(context.Background(), env.clock.advance(20*time.Second))
+		}
+		if got := protocol_now(t, manager); got != "wireguard" {
+			t.Fatalf("mild jitter sample %+v moved connection to %s; want wireguard kept", s, got)
+		}
+		if state := manager.State(); state != State_connected {
+			t.Fatalf("mild jitter sample %+v left state %v; want State_connected", s, state)
+		}
+	}
+}
+
+type fake_tcp_openvpn struct {
+	*fake_protocol
+	prefer_tcp   map[string]bool
+	tcp_now      bool
+	configs_seen []protocols.Connection_config
+}
+
+func (f *fake_tcp_openvpn) Connect(ctx context.Context, config protocols.Connection_config) error {
+	f.configs_seen = append(f.configs_seen, config)
+	use_tcp := config.Prefer_tcp || (config.Node_id != "" && f.prefer_tcp[config.Node_id])
+	delete(f.prefer_tcp, config.Node_id)
+	err := f.fake_protocol.Connect(ctx, config)
+	if err == nil {
+		f.tcp_now = use_tcp
+	}
+	return err
+}
+
+func (f *fake_tcp_openvpn) Prefer_tcp_on(node_id string) bool {
+	if node_id == "" || f.tcp_now || (f.prefer_tcp != nil && f.prefer_tcp[node_id]) {
+		return false
+	}
+	if f.prefer_tcp == nil {
+		f.prefer_tcp = map[string]bool{}
+	}
+	f.prefer_tcp[node_id] = true
+	return true
+}
+
+func wrap_tcp_openvpn(env *test_env, errs ...error) *fake_tcp_openvpn {
+	base := &fake_protocol{name: "openvpn", connect_errs: errs}
+	ovpn := &fake_tcp_openvpn{fake_protocol: base}
+	env.protocols.by_name["openvpn"] = base
+	env.protocols.wrap = func(p *fake_protocol) protocols.Protocol {
+		if p == base {
+			return ovpn
+		}
+		return p
+	}
+	return ovpn
+}
+
+func Test_openvpn_switches_to_tcp_on_repeated_drops_before_other_protocols(t *testing.T) {
+	env := new_test_env(t)
+	ovpn := wrap_tcp_openvpn(env)
+	env.store.state.Client_id = "client-1"
+	env.control_plane.recommend_result = api.Recommendation{
+		Node_id:  "de-01",
+		Protocol: "openvpn",
+		Alternatives: []api.Alternative{
+			{Node: "de-01", Protocol: "wireguard"},
+		},
+	}
+	manager := env.build()
+	if err := manager.Connect(context.Background(), Connect_request{Mode: Mode_auto}); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	wg_calls_before := env.protocol.connect_calls
+	for range 5 {
+		drop(env, manager, 2*time.Minute)
+	}
+	if got := protocol_now(t, manager); got != "openvpn" {
+		t.Fatalf("after 5 drops moved to %s; want openvpn TCP on same node", got)
+	}
+	if !ovpn.tcp_now || ovpn.connect_calls != 2 {
+		t.Fatalf("ovpn.tcp_now=%v connect_calls=%d; want TCP switched in 2 connects", ovpn.tcp_now, ovpn.connect_calls)
+	}
+	if env.protocol.connect_calls != wg_calls_before {
+		t.Fatalf("wireguard was tried %d times; expected OpenVPN TCP first", env.protocol.connect_calls-wg_calls_before)
+	}
+}
+
+func Test_openvpn_prefers_tcp_immediately_when_udp_troubled_in_evidence(t *testing.T) {
+	env := new_test_env(t)
+	ovpn := wrap_tcp_openvpn(env)
+	env.store.state.Client_id = "client-1"
+	env.control_plane.recommend_result = api.Recommendation{
+		Node_id:  "de-01",
+		Protocol: "openvpn",
+		Evidence: []api.Connection_evidence{
+			{Node_id: "de-01", Protocol: "amneziawg", Mode: "full", Source: "app", Attempts: 4, Failures: 3},
+		},
+	}
+	manager := env.build()
+	if err := manager.Connect(context.Background(), Connect_request{Mode: Mode_auto}); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	if len(ovpn.configs_seen) != 1 || !ovpn.configs_seen[0].Prefer_tcp {
+		t.Fatalf("configs_seen = %+v; want Prefer_tcp=true from UDP evidence", ovpn.configs_seen)
+	}
+}
+
+func Test_openvpn_tcp_switch_failure_never_wedges_in_switching(t *testing.T) {
+	// Case 1: TCP connect fails, UDP fallback succeeds -> restored to State_connected.
+	env := new_test_env(t)
+	ovpn := wrap_tcp_openvpn(env, nil, errors.New("tcp blocked"), nil)
+	env.store.state.Client_id = "client-1"
+	env.control_plane.recommend_result = api.Recommendation{Node_id: "de-01", Protocol: "openvpn"}
+	manager := env.build()
+	if err := manager.Connect(context.Background(), Connect_request{Mode: Mode_auto}); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	for range 5 {
+		drop(env, manager, 2*time.Minute)
+	}
+	if manager.State() != State_connected || protocol_now(t, manager) != "openvpn" || ovpn.tcp_now {
+		t.Fatalf("state=%v tcp_now=%v; want State_connected restored on UDP", manager.State(), ovpn.tcp_now)
+	}
+
+	// Case 2: Both TCP switch and UDP restore fail with nowhere else to go -> State_failed (never stuck in State_switching).
+	env2 := new_test_env(t)
+	_ = wrap_tcp_openvpn(env2, nil, errors.New("tcp down"), errors.New("udp down"))
+	env2.store.state.Client_id = "client-1"
+	env2.control_plane.recommend_result = api.Recommendation{Node_id: "de-01", Protocol: "openvpn"}
+	manager2 := env2.build()
+	if err := manager2.Connect(context.Background(), Connect_request{Mode: Mode_auto}); err != nil {
+		t.Fatalf("Connect() error = %v", err)
+	}
+	for range 5 {
+		drop(env2, manager2, 2*time.Minute)
+	}
+	if manager2.State() != State_failed {
+		t.Fatalf("state=%v after both TCP and UDP failed; want State_failed, not wedged in State_switching", manager2.State())
+	}
+}
+
+func Test_openvpn_tcp_initial_failure_falls_back_to_udp(t *testing.T) {
+	// TCP connect comes up (Prefer_tcp=true) yet verification fails -> falls back
+	// immediately to UDP (Prefer_tcp=false) on the same node, and does not
+	// retry TCP on that node until Network_changed.
+	env := new_test_env(t)
+	ovpn := wrap_tcp_openvpn(env)
+	env.store.state.Client_id = "client-1"
+	env.control_plane.recommend_result = api.Recommendation{
+		Node_id:  "de-01",
+		Protocol: "openvpn",
+		Evidence: []api.Connection_evidence{
+			{Node_id: "de-01", Protocol: "amneziawg", Mode: "full", Source: "app", Attempts: 4, Failures: 3},
+		},
+	}
+	env.prober.set([]prober_response{
+		{sample: diagnostics.Sample{Tunnel_up: true, Internet_ok: false}},
+		{sample: diagnostics.Sample{Tunnel_up: true, Internet_ok: true, Rtt: 30 * time.Millisecond}},
+	})
+	manager := env.build()
+	if err := manager.Connect(context.Background(), Connect_request{Mode: Mode_auto}); err != nil {
+		t.Fatalf("Connect() error = %v; want UDP fallback to succeed", err)
+	}
+	if manager.State() != State_connected || ovpn.tcp_now {
+		t.Fatalf("state=%v tcp_now=%v; want State_connected over UDP", manager.State(), ovpn.tcp_now)
+	}
+	if len(ovpn.configs_seen) != 2 || !ovpn.configs_seen[0].Prefer_tcp || ovpn.configs_seen[1].Prefer_tcp {
+		t.Fatalf("configs_seen = %+v; want [Prefer_tcp=true, Prefer_tcp=false]", ovpn.configs_seen)
 	}
 }

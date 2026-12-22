@@ -224,6 +224,9 @@ func (m *Manager) Apply_games(ctx context.Context) error {
 	}
 	m.state_mu.Lock()
 	m.session.Tunnel = want
+	if profile_for(want) != profile_for(session.Tunnel) {
+		m.session.Route = m.current_config.Route
+	}
 	m.state_mu.Unlock()
 	if m.retry_current(ctx, true) {
 		return nil

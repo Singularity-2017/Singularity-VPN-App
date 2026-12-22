@@ -16,6 +16,9 @@
   };
 
   let servers = null;
+  let servers_version = 0;
+  let loading_servers = null;
+  let known_nodes = load_known_nodes();
   const open_groups = new Set();
   let list_request = 0;
   const pings = {};
@@ -24,8 +27,11 @@
   const ping_keep_ms = 3000;
   const ping_tip = "Ping с этого компьютера напрямую, мимо туннеля; пока меню открыто, обновляется раз в 5 секунд.";
 
-  let default_pinned = false;
-  try { default_pinned = localStorage.getItem("server.default_pinned") === "1"; } catch (e) {}
+  let default_pinned = true;
+  try {
+    const saved = localStorage.getItem("server.default_pinned");
+    if (saved === "0" || saved === "1") default_pinned = saved === "1";
+  } catch (e) {}
 
   const region_names = make_region_names("ru");
   const english_names = make_region_names("en");
@@ -73,12 +79,42 @@
     el.append(box);
   }
 
+  function load_known_nodes() {
+    try {
+      const saved = JSON.parse(localStorage.getItem("servers.known") || "{}");
+      return saved && typeof saved === "object" ? saved : {};
+    } catch (e) { return {}; }
+  }
+
+  function save_known_nodes() {
+    try { localStorage.setItem("servers.known", JSON.stringify(known_nodes)); } catch (e) { /* a convenience */ }
+  }
+
+  function remember_node(raw) {
+    const id = raw && raw.node_id;
+    const name = raw && (raw.node_name || raw.name);
+    const country = raw && raw.country;
+    const city = raw && raw.city;
+    if (!id || (!name && !country && !city)) return false;
+    const prev = known_nodes[id];
+    const next = { node_id: id, name: name || (prev && prev.name) || "", country: country || (prev && prev.country) || "", city: city || (prev && prev.city) || "" };
+    if (prev && prev.name === next.name && prev.country === next.country && prev.city === next.city) return false;
+    known_nodes[id] = next;
+    servers_version++;
+    save_known_nodes();
+    return true;
+  }
+
   function server_by_id(id) {
     return (servers || []).find((s) => s.node_id === id) || null;
   }
 
+  function node_info(id) {
+    return server_by_id(id) || (id && known_nodes[id]) || null;
+  }
+
   function node_label(id) {
-    const s = server_by_id(id);
+    const s = node_info(id);
     if (!s) return id ? "сервер " + id.slice(0, 8) : "сервер";
     const c = country_of(s.country);
     const short = c.name ? short_name(s.name, s.country, s.city) : "";
@@ -228,7 +264,7 @@
       let want_pinned = ctrl ? !default_pinned : default_pinned;
       if (s.node_id === node_id) {
         if (ctrl) want_pinned = !s.pinned;
-        else if (s.pinned) want_pinned = false;
+        else if (s.pinned !== default_pinned) want_pinned = default_pinned;
       }
       env.change({ node_id, pinned: !!node_id && want_pinned });
     };
@@ -271,8 +307,12 @@
         const b = option(label_of(server), selected, (event) => set_server(server.node_id, !!(event && (event.ctrlKey || event.metaKey))));
         if (selected) {
           b.dataset.tip = s.pinned
-            ? "Сервер закреплён. Обычный щелчок переключит его на предпочтительный режим."
-            : "Предпочитаемый сервер. Щёлкните с Ctrl, чтобы закрепить его.";
+            ? (default_pinned
+                ? "Сервер закреплён. Щёлкните с Ctrl, чтобы сделать его предпочтительным."
+                : "Сервер закреплён. Обычный щелчок переключит его на предпочтительный режим.")
+            : (default_pinned
+                ? "Предпочитаемый сервер. Обычный щелчок закрепит его."
+                : "Предпочитаемый сервер. Щёлкните с Ctrl, чтобы закрепить его.");
         } else {
           b.dataset.tip = default_pinned
             ? "Щёлкните, чтобы закрепить сервер. Щёлкните с Ctrl, чтобы сделать его предпочтительным."
@@ -281,8 +321,12 @@
         if (server.node_id === live) {
           b.classList.add("live");
           b.dataset.tip = selected ? (s.pinned
-            ? "Закреплённый сервер; подключено. Обычный щелчок сделает его предпочтительным."
-            : "Предпочитаемый сервер; подключено. Щёлкните с Ctrl, чтобы закрепить его.")
+            ? (default_pinned
+                ? "Закреплённый сервер; подключено. Щёлкните с Ctrl, чтобы сделать его предпочтительным."
+                : "Закреплённый сервер; подключено. Обычный щелчок сделает его предпочтительным.")
+            : (default_pinned
+                ? "Предпочитаемый сервер; подключено. Обычный щелчок закрепит его."
+                : "Предпочитаемый сервер; подключено. Щёлкните с Ctrl, чтобы закрепить его."))
             : (default_pinned
                 ? "Подключено к этому серверу. Щёлкните, чтобы закрепить его; с Ctrl — чтобы предпочесть."
                 : "Подключено к этому серверу. Щёлкните, чтобы предпочесть его; с Ctrl — чтобы закрепить.");
@@ -369,12 +413,24 @@
   }
 
   async function load_servers() {
+    if (loading_servers) return loading_servers;
     const app = backend();
     if (!app || typeof app.Servers !== "function") return { error: { code: "not_available" } };
-    let answer = null;
-    try { answer = await app.Servers(); } catch (e) { answer = null; }
-    if (answer && !answer.error) servers = answer.servers || [];
-    return answer || { error: { code: "read_failed" } };
+    loading_servers = (async () => {
+      let answer = null;
+      try { answer = await app.Servers(); } catch (e) { answer = null; }
+      if (answer && !answer.error) {
+        servers = answer.servers || [];
+        let changed = false;
+        for (const s of servers) {
+          if (remember_node(s)) changed = true;
+        }
+        servers_version++;
+        if (changed) save_known_nodes();
+      }
+      return answer || { error: { code: "read_failed" } };
+    })();
+    try { return await loading_servers; } finally { loading_servers = null; }
   }
 
   async function open_servers() {
@@ -429,6 +485,8 @@
     short_name,
     flag_into,
     server_by_id,
+    node_info,
+    remember_node,
     node_label,
     load_servers,
     render_server_menu,
@@ -440,13 +498,19 @@
     background_ping,
     load_pings,
     live_node,
-    reset: () => { servers = null; },
+    reset: () => {
+      servers = null;
+      known_nodes = {};
+      servers_version++;
+      try { localStorage.removeItem("servers.known"); } catch (e) {}
+    },
     get_default_pinned: () => default_pinned,
     set_default_pinned: (v) => {
       default_pinned = !!v;
       try { localStorage.setItem("server.default_pinned", default_pinned ? "1" : "0"); } catch (e) {}
     },
-    get_servers: () => servers
+    get_servers: () => servers,
+    get_servers_version: () => servers_version
   };
 
   root.servers_ui = api;

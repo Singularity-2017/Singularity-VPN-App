@@ -9,8 +9,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
+
+	"singularity-vpn-app/internal/control_address"
 )
 
 // Config configures a Client. Exactly one of Base_url and Base_urls is
@@ -27,6 +30,11 @@ type Config struct {
 	// answered goes first; see docs/adr/0001-control-plane-address.md.
 	Base_urls func() []string
 
+	// Pins is read on every HTTPS request so certificate rotation from a
+	// signed manifest takes effect without restarting the client. Empty
+	// falls back to standard system CA verification with TLS 1.2+.
+	Pins func() []string
+
 	// Answered, when set, hears after each attempt whether any address
 	// answered at all -- an HTTP error counts, the control plane is there.
 	// A long silence is how the service learns it may have moved.
@@ -36,9 +44,13 @@ type Config struct {
 // Client talks to one control plane. It is safe for concurrent use.
 type Client struct {
 	base_urls   func() []string
+	pins        func() []string
 	answered    *atomic.Pointer[string] // the address that last answered; tried first, shared by copies
 	on_answer   func(ok bool)
 	http_client *http.Client
+	pin_mu      *sync.Mutex
+	pin_key     string
+	pin_client  *http.Client
 	timeout     time.Duration
 	retries     int
 	sleep       func(ctx context.Context, d time.Duration) error
@@ -95,13 +107,30 @@ func New(config Config) (*Client, error) {
 
 	return &Client{
 		base_urls:   base_urls,
+		pins:        config.Pins,
 		answered:    new(atomic.Pointer[string]),
 		on_answer:   config.Answered,
 		http_client: http_client,
+		pin_mu:      new(sync.Mutex),
 		timeout:     timeout,
 		retries:     retries,
 		sleep:       sleep,
 	}, nil
+}
+
+// Active_url returns the control plane URL that last answered, or the first
+// configured address when none has answered yet.
+func (c *Client) Active_url() string {
+	if c.answered != nil {
+		if last := c.answered.Load(); last != nil && *last != "" {
+			return *last
+		}
+	}
+	urls := c.base_urls()
+	if len(urls) > 0 {
+		return urls[0]
+	}
+	return ""
 }
 
 // real_sleep is the default Sleep: it waits out d in wall-clock time unless
@@ -316,10 +345,45 @@ func (c *Client) send(ctx context.Context, method, full_url, token string, paylo
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := c.http_client.Do(req)
+	resp, err := c.active_http_client(full_url).Do(req)
 	if err != nil {
 		cancel()
 		return nil, nil, err
 	}
 	return resp, cancel, nil
+}
+
+// active_http_client returns c.http_client, or a cloned client enforcing
+// c.pins() when the request targets https:// and pins are configured.
+// The pinned client is cached by the active pin list so connections pool
+// while certificate rotations still take effect immediately.
+func (c *Client) active_http_client(full_url string) *http.Client {
+	if c.pins == nil || !strings.HasPrefix(strings.ToLower(full_url), "https://") {
+		return c.http_client
+	}
+	pins := c.pins()
+	if len(pins) == 0 {
+		return c.http_client
+	}
+	base, ok := c.http_client.Transport.(*http.Transport)
+	if !ok {
+		return c.http_client
+	}
+	key := strings.Join(pins, ",")
+	if c.pin_mu != nil {
+		c.pin_mu.Lock()
+		defer c.pin_mu.Unlock()
+		if c.pin_key == key && c.pin_client != nil {
+			return c.pin_client
+		}
+	}
+	cloned := base.Clone()
+	cloned.TLSClientConfig = control_address.TLS_config(pins, time.Now)
+	pinned := *c.http_client
+	pinned.Transport = cloned
+	if c.pin_mu != nil {
+		c.pin_key = key
+		c.pin_client = &pinned
+	}
+	return &pinned
 }

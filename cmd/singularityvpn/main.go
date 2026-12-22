@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"time"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
@@ -24,6 +25,10 @@ import (
 var frontend embed.FS
 
 func main() {
+	if pid, ok := wait_pid_arg(os.Args[1:]); ok {
+		wait_for_pid(pid, 10*time.Second)
+	}
+
 	assets, err := fs.Sub(frontend, "frontend")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "singularityvpn: the embedded interface is missing: %v\n", err)

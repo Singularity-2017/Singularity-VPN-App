@@ -90,6 +90,12 @@ type Settling interface {
 
 const settle_spacing = 250 * time.Millisecond
 
+// max_verify_packet_loss is the fraction of failed TCP probe attempts above
+// which Verify rejects a tunnel as not reliably carrying traffic.
+// With 4 attempts this requires at least half (2/4) to succeed and rejects
+// strict-majority loss (3/4 = 75% or 4/4 = 100%).
+const max_verify_packet_loss = 0.50
+
 func verify_once(ctx context.Context, prober Prober) error {
 	sample, err := prober.Probe(ctx)
 	if err != nil {
@@ -98,7 +104,7 @@ func verify_once(ctx context.Context, prober Prober) error {
 	if !sample.Tunnel_up {
 		return Err_tunnel_down
 	}
-	if !sample.Internet_ok {
+	if !sample.Internet_ok || sample.Packet_loss > max_verify_packet_loss {
 		return Err_no_internet
 	}
 	return nil

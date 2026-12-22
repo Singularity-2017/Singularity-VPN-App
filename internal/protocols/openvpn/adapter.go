@@ -74,10 +74,12 @@ type Adapter struct {
 	// which Status takes, never is.
 	op sync.Mutex
 
-	mu        sync.Mutex
-	session   *session
-	progress  progress
-	last_warn string
+	mu              sync.Mutex
+	session         *session
+	progress        progress
+	last_warn       string
+	prefer_tcp_node string
+	has_tcp         bool
 }
 
 type session struct {
@@ -171,14 +173,22 @@ func (a *Adapter) Connect(ctx context.Context, config protocols.Connection_confi
 	if err := check_profile(config.Data); err != nil {
 		return err
 	}
+	reordered, has_tcp := prefer_tcp_remotes(config.Data)
 	a.mu.Lock()
 	a.progress.carried.read_profile(config.Data)
+	a.has_tcp = has_tcp
+	use_tcp := has_tcp && (config.Prefer_tcp || (config.Node_id != "" && a.prefer_tcp_node == config.Node_id))
+	a.prefer_tcp_node = ""
 	a.mu.Unlock()
 	if len(config.Split.Games) > 0 {
 		a.logger.Info("openvpn carries the whole machine; games-only mode is not available over it")
 	}
 
-	if err := os.WriteFile(a.profile_path, config.Data, 0o600); err != nil {
+	profile_data := config.Data
+	if use_tcp {
+		profile_data = reordered
+	}
+	if err := os.WriteFile(a.profile_path, profile_data, 0o600); err != nil {
 		return fmt.Errorf("openvpn: writing the profile: %w", err)
 	}
 	dev, err := a.new_device()
@@ -365,12 +375,24 @@ func (a *Adapter) Transport_report() string {
 	return a.progress.report()
 }
 
+// Prefer_tcp_on switches future connects on node_id to prefer TCP remotes when
+// the profile carries both UDP and TCP endpoints and TCP is not already in use.
+func (a *Adapter) Prefer_tcp_on(node_id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if node_id == "" || !a.has_tcp || a.prefer_tcp_node == node_id || a.progress.transport == "TCP" {
+		return false
+	}
+	a.prefer_tcp_node = node_id
+	return true
+}
+
 // Log fixed event labels only; process output can contain pushed secrets or profile content.
 func (a *Adapter) log_event(line string) {
 	if strings.Contains(line, "PUSH_REPLY") {
 		return
 	}
-	for _, marker := range []string{"Initialization Sequence Completed", "Peer Connection Initiated with", "TCP connection established with", "UDPv4 link remote", "UDPv6 link remote"} {
+	for _, marker := range []string{"Initialization Sequence Completed", "Peer Connection Initiated with", "TCP connection established with", "TCPv4_CLIENT link remote", "TCPv6_CLIENT link remote", "UDPv4 link remote", "UDPv6 link remote"} {
 		if strings.Contains(line, marker) {
 			a.mu.Lock()
 			a.last_warn = ""

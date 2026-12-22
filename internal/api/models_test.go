@@ -247,3 +247,61 @@ func Test_fetch_config_refuses_a_profile_that_is_not_the_antizapret_one_asked_fo
 		t.Fatalf("a full request was refused: %v", err)
 	}
 }
+
+func Test_fetch_config_reads_optional_route(t *testing.T) {
+	for _, c := range []struct {
+		body string
+		want string
+	}{
+		{`{"config":"cfg","protocol":"wireguard","mode":"vpn","expires_at":"2026-10-01T00:00:00Z"}`, ""},
+		{`{"config":"cfg","protocol":"wireguard","mode":"vpn","route":"direct","expires_at":"2026-10-01T00:00:00Z"}`, "direct"},
+		{`{"config":"cfg","protocol":"wireguard","mode":"vpn","route":"relay","expires_at":"2026-10-01T00:00:00Z"}`, "relay"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			write_success(w, c.body)
+		}))
+		client, err := New(Config{Base_url: server.URL, Sleep: no_sleep})
+		if err != nil {
+			server.Close()
+			t.Fatalf("New: %v", err)
+		}
+		got, err := client.Fetch_config(context.Background(), "tok", "c1", "", "", "")
+		server.Close()
+		if err != nil {
+			t.Fatalf("Fetch_config(%s): %v", c.body, err)
+		}
+		if got.Route != c.want {
+			t.Fatalf("Route = %q, want %q", got.Route, c.want)
+		}
+	}
+}
+
+func Test_fetch_config_route_and_recommend_routes_query(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/vpn/config":
+			if got := r.URL.Query().Get("route"); got != "relay" {
+				t.Errorf("config route query = %q, want relay", got)
+			}
+			write_success(w, `{"config":"cfg","protocol":"wireguard","mode":"vpn","route":"relay","expires_at":"2026-10-01T00:00:00Z"}`)
+		case "/api/v1/vpn/recommend":
+			if got := r.URL.Query().Get("routes"); got != "1" {
+				t.Errorf("recommend routes query = %q, want 1", got)
+			}
+			write_success(w, `{"node_id":"node-1","protocol":"wireguard","route":"direct","alternatives":[{"node":"node-1","protocol":"wireguard","state":"unknown","route":"relay"}]}`)
+		}
+	}))
+	defer server.Close()
+	client, err := New(Config{Base_url: server.URL, Sleep: no_sleep})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	cfg, err := client.Fetch_config_route(context.Background(), "tok", "c1", "wireguard", "node-1", "", "relay")
+	if err != nil || cfg.Route != "relay" {
+		t.Fatalf("Fetch_config_route = %+v, %v", cfg, err)
+	}
+	rec, err := client.Recommend(context.Background(), "tok", Recommend_request{Routes: true})
+	if err != nil || rec.Route != "direct" || len(rec.Alternatives) != 1 || rec.Alternatives[0].Route != "relay" {
+		t.Fatalf("Recommend = %+v, %v", rec, err)
+	}
+}

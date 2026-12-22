@@ -493,6 +493,10 @@ type Status_result struct {
 	// wish, and is present under the same condition as Node_id.
 	Tunnel string `json:"tunnel,omitempty"`
 
+	// Route is how the live tunnel reaches the exit node: "direct" or
+	// "relay". Empty when the control plane did not report it.
+	Route string `json:"route,omitempty"`
+
 	// Node_name, Country and City describe the node for a person, and are
 	// present only when the control plane named this node -- see
 	// connection.Session.

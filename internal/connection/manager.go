@@ -202,9 +202,15 @@ type Manager struct {
 	// targets moved to and left for them, which a move for drops does not
 	// take again on this network. connected_at is when the current tunnel
 	// came up. See way_back.go.
-	held         []recovery.Target
-	did_not_hold []recovery.Target
-	connected_at time.Time
+	held            []recovery.Target
+	did_not_hold    []recovery.Target
+	relay_tried     map[recovery.Target]bool
+	prefer_tcp_node string
+	tcp_failed         []string
+	connected_at       time.Time
+	auto_retry_allowed bool
+	auto_retry_at      time.Time
+	auto_retry_backoff time.Duration
 
 	// retried_at is when a lost tunnel last came back on a retry of the
 	// same target. Lost again soon after, the target is not retried a
@@ -415,6 +421,7 @@ func (m *Manager) Connect(ctx context.Context, request Connect_request) error {
 	m.prepare_evidence(ctx)
 	m.op_mu.Lock()
 	defer m.op_mu.Unlock()
+	m.clear_auto_retry()
 	if err := m.connect_locked(ctx, request); err != nil {
 		return err
 	}
@@ -455,18 +462,18 @@ func (m *Manager) connect_locked(ctx context.Context, request Connect_request) e
 		return Err_busy
 	}
 
-	connect_ctx := ctx
-	var cancel context.CancelFunc
-	if m.config.Connect_timeout > 0 {
-		connect_ctx, cancel = context.WithTimeout(ctx, m.config.Connect_timeout)
-		defer cancel()
-	}
-	connect_ctx, abandon := context.WithCancel(connect_ctx)
+	base_ctx, abandon := context.WithCancel(ctx)
 	m.set_abandon(abandon)
 	defer func() {
 		m.set_abandon(nil)
 		abandon()
 	}()
+	connect_ctx := base_ctx
+	var cancel context.CancelFunc
+	if m.config.Connect_timeout > 0 {
+		connect_ctx, cancel = context.WithTimeout(base_ctx, m.config.Connect_timeout)
+		defer cancel()
+	}
 
 	now := m.now()
 	m.mode = request.Mode
@@ -495,7 +502,7 @@ func (m *Manager) connect_locked(ctx context.Context, request Connect_request) e
 		return m.fail(now, fault)
 	}
 
-	return m.connect_loop(connect_ctx, now, token, target, config)
+	return m.connect_loop(connect_ctx, base_ctx, now, token, target, config)
 }
 
 // connect_loop tries to establish target, and on a hard failure (auto mode
@@ -503,28 +510,71 @@ func (m *Manager) connect_locked(ctx context.Context, request Connect_request) e
 // the policy refuses. CLIENT_AUTO_SWITCH.md section 3: "a failure at step 6
 // or 7 is a hard failure ... ask the policy for another target and switch
 // to it."
-func (m *Manager) connect_loop(ctx context.Context, now time.Time, token string, target recovery.Target, config api.Vpn_config) error {
+func (m *Manager) connect_loop(ctx, base_ctx context.Context, now time.Time, token string, target recovery.Target, config api.Vpn_config) error {
 	for {
-		protocol, fault := m.establish(ctx, target, config)
+		protocol, connect_config, fault := m.establish(ctx, target, config)
 		if fault == nil {
-			return m.settle_connected(ctx, now, target, protocol, config, "connect", events.Kind_connection_established, nil)
+			return m.settle_connected(ctx, now, target, protocol, connect_config, "connect", events.Kind_connection_established, nil)
+		}
+		if base_ctx.Err() != nil {
+			return m.fail(now, fault)
+		}
+
+		// When a direct attempt fails (including right as Connect_timeout
+		// expires), immediately try a relay for the exact same node and
+		// protocol before burning switch budget or leaving it.
+		if config.Route != route_relay && m.mode == Mode_auto && !m.was_relay_tried(target) {
+			try_ctx := ctx
+			var grace_cancel context.CancelFunc
+			if ctx.Err() != nil {
+				try_ctx, grace_cancel = context.WithTimeout(base_ctx, relay_fallback_grace)
+			}
+			if relay_cfg, ok := m.fetch_relay_config(try_ctx, token, target); ok {
+				m.logger.Info("direct path failed; trying relay on the same node and protocol", "node_id", target.Node_id, "protocol", target.Protocol)
+				protocol, connect_config, fault = m.establish(try_ctx, target, relay_cfg)
+				if fault == nil {
+					err := m.settle_connected(try_ctx, now, target, protocol, connect_config, "connect", events.Kind_connection_established, nil)
+					if grace_cancel != nil {
+						grace_cancel()
+					}
+					return err
+				}
+				config = relay_cfg
+			}
+			if grace_cancel != nil {
+				grace_cancel()
+			}
+			if ctx.Err() != nil {
+				return m.fail(now, fault)
+			}
+		}
+
+		if ctx.Err() != nil {
+			return m.fail(now, fault)
 		}
 
 		m.policy.Record_failure(now, target)
+		m.note_did_not_hold(target)
 		if m.mode != Mode_auto {
 			return m.fail(now, fault)
 		}
 
-		next, err := m.policy.Next_target(now, recovery.Reason_hard_fail, target, m.alternatives)
+		next, err := m.next_target_preferring_other_node(now, recovery.Reason_hard_fail, target, m.alternatives)
 		if err != nil {
 			// Err_budget_spent or Err_no_target: nothing left to try. The
 			// fault reported is the technical reason the last attempt
 			// failed, which is what the person needs to see.
 			return m.fail(now, fault)
 		}
+		if ctx.Err() != nil {
+			return m.fail(now, fault)
+		}
 
 		next_config, cerr := m.control_plane.Fetch_config(ctx, token, m.local_state.Client_id, next.Protocol, next.Node_id, profile_for(effective_mode(m.local_state)))
 		if cerr != nil {
+			if ctx.Err() != nil {
+				return m.fail(now, fault)
+			}
 			return m.fail(now, classify_control_plane_error("connect", cerr))
 		}
 		target, config = next, next_config
@@ -697,27 +747,63 @@ func protocol_timeout(configured time.Duration, protocol protocols.Protocol) tim
 // protocol that started is not a connection: on a failed verification, the
 // protocol is disconnected before returning, so a half-established tunnel
 // is never left behind with nothing watching it.
-func (m *Manager) establish(ctx context.Context, target recovery.Target, config api.Vpn_config) (protocols.Protocol, *Fault) {
+func (m *Manager) establish(ctx context.Context, target recovery.Target, config api.Vpn_config) (protocols.Protocol, protocols.Connection_config, *Fault) {
 	protocol, err := m.protocols.Get(target.Protocol)
 	if err != nil {
-		return nil, classify_protocol_lookup_error("connect", err)
+		return nil, protocols.Connection_config{}, classify_protocol_lookup_error("connect", err)
 	}
 
 	connect_config := m.connection_config(target, config)
+	fault, fail_err, after_connect := m.establish_config(ctx, protocol, target, connect_config)
+	if fault != nil && ctx.Err() == nil {
+		if connect_config.Prefer_tcp {
+			// TCP preference is an optimization when UDP is troubled on this
+			// node: if TCP does not carry traffic (e.g. a broken TCP listener or
+			// DCO path on the server), fall back once to standard UDP endpoints.
+			m.logger.Info("openvpn over TCP failed, falling back to UDP", "node_id", target.Node_id)
+			m.note_tcp_failed(target.Node_id)
+			if m.prefer_tcp_node == target.Node_id {
+				m.prefer_tcp_node = ""
+			}
+			connect_config.Prefer_tcp = false
+			fault, fail_err, after_connect = m.establish_config(ctx, protocol, target, connect_config)
+		} else if target.Protocol == "openvpn" && !m.tcp_failed_on_node(target.Node_id) {
+			// OpenVPN over UDP connected or timed out without passing traffic;
+			// try TCP on the same node before giving up on OpenVPN.
+			m.logger.Info("openvpn over UDP failed, falling back to TCP", "node_id", target.Node_id)
+			connect_config.Prefer_tcp = true
+			tcp_fault, tcp_err, tcp_after := m.establish_config(ctx, protocol, target, connect_config)
+			if tcp_fault == nil {
+				m.prefer_tcp_node = target.Node_id
+				fault, fail_err, after_connect = nil, nil, false
+			} else {
+				m.note_tcp_failed(target.Node_id)
+				connect_config.Prefer_tcp = false
+				fault, fail_err, after_connect = tcp_fault, tcp_err, tcp_after
+			}
+		}
+	}
+	if fault != nil {
+		m.failed_observation(ctx, target, fail_err, after_connect)
+		return nil, protocols.Connection_config{}, fault
+	}
 
+	return protocol, connect_config, nil
+}
+
+func (m *Manager) establish_config(ctx context.Context, protocol protocols.Protocol, target recovery.Target, connect_config protocols.Connection_config) (*Fault, error, bool) {
 	connect_ctx := ctx
 	var cancel context.CancelFunc
 	if timeout := protocol_timeout(m.config.Protocol_timeout, protocol); timeout > 0 {
 		connect_ctx, cancel = context.WithTimeout(ctx, timeout)
 	}
 	m.yield_adapter(ctx, protocol)
-	err = protocol.Connect(connect_ctx, connect_config)
+	err := protocol.Connect(connect_ctx, connect_config)
 	if cancel != nil {
 		cancel()
 	}
 	if err != nil {
-		m.failed_observation(ctx, target, err, false)
-		return nil, classify_connect_error("connect", err)
+		return classify_connect_error("connect", err), err, false
 	}
 
 	if err := diagnostics.Verify(ctx, m.prober); err != nil {
@@ -731,11 +817,10 @@ func (m *Manager) establish(ctx context.Context, target recovery.Target, config 
 			}
 		}
 		_ = protocol.Disconnect(ctx)
-		m.failed_observation(ctx, target, err, true)
-		return nil, classify_verify_error("connect", err)
+		return classify_verify_error("connect", err), err, true
 	}
 
-	return protocol, nil
+	return nil, nil, false
 }
 
 // new_session builds the Session for a newly established target. In the
@@ -743,13 +828,13 @@ func (m *Manager) establish(ctx context.Context, target recovery.Target, config 
 // default_session_id), it disconnects the protocol that just came up and
 // reports the failure instead of starting a session nothing could later
 // correlate with anything.
-func (m *Manager) new_session(ctx context.Context, now time.Time, target recovery.Target, protocol protocols.Protocol) (Session, *Fault) {
+func (m *Manager) new_session(ctx context.Context, now time.Time, target recovery.Target, protocol protocols.Protocol, route string) (Session, *Fault) {
 	id := m.new_session_id()
 	if !session_id_usable(id) {
 		_ = protocol.Disconnect(ctx)
 		return Session{}, &Fault{Kind: Fault_platform, Op: "connect", Err: errors.New("connection: the session id generator did not produce a usable id")}
 	}
-	session := Session{Id: id, Node_id: target.Node_id, Protocol: target.Protocol, Started_at: now, Tunnel: effective_mode(m.local_state)}
+	session := Session{Id: id, Node_id: target.Node_id, Protocol: target.Protocol, Started_at: now, Tunnel: effective_mode(m.local_state), Route: route}
 	if m.has_recommended && m.recommended.Node_id == target.Node_id {
 		session.Node_name = m.recommended.Node_name
 		session.Country = m.recommended.Country
@@ -766,15 +851,15 @@ func (m *Manager) new_session(ctx context.Context, now time.Time, target recover
 // State_connected through here, because everything that must happen the
 // moment a tunnel is verified is the same regardless of which flow got
 // there.
-func (m *Manager) settle_connected(ctx context.Context, now time.Time, target recovery.Target, protocol protocols.Protocol, config api.Vpn_config, op string, completed events.Kind, completed_data any) error {
-	session, fault := m.new_session(ctx, m.now(), target, protocol)
+func (m *Manager) settle_connected(ctx context.Context, now time.Time, target recovery.Target, protocol protocols.Protocol, connect_config protocols.Connection_config, op string, completed events.Kind, completed_data any) error {
+	session, fault := m.new_session(ctx, m.now(), target, protocol, connect_config.Route)
 	if fault != nil {
 		return m.fail(now, fault)
 	}
 
 	m.protocol_handle = protocol
 	m.current = target
-	m.current_config = m.connection_config(target, config)
+	m.current_config = connect_config
 	m.set_session(session, true)
 	m.baseline = diagnostics.Baseline{}
 	m.monitor = probe_schedule{}
@@ -785,6 +870,7 @@ func (m *Manager) settle_connected(ctx context.Context, now time.Time, target re
 	m.connected_at = m.now()
 	m.last_reevaluation = now
 	m.policy.Record_success(now, target)
+	m.clear_auto_retry()
 
 	m.local_state.Last_node_id = target.Node_id
 	m.local_state.Last_protocol = target.Protocol
@@ -810,6 +896,7 @@ func (m *Manager) fail(now time.Time, fault *Fault) error {
 	m.set_state(State_failed)
 	m.logger.Warn("the connection failed", "error", fault.Error())
 	m.publish(events.Kind_error, fault)
+	m.schedule_auto_retry(now, fault)
 	return fault
 }
 
@@ -833,6 +920,9 @@ func (m *Manager) Set_connect_on_start(want bool) error {
 	m.op_mu.Lock()
 	defer m.op_mu.Unlock()
 
+	if !want {
+		m.clear_auto_retry()
+	}
 	local, err := m.store.Load()
 	if err != nil {
 		return err
@@ -872,10 +962,12 @@ func (m *Manager) Set_strategy(strategy state.Strategy) error {
 // config and what the tunnel is to carry.
 func (m *Manager) connection_config(target recovery.Target, config api.Vpn_config) protocols.Connection_config {
 	return protocols.Connection_config{
-		Node_id:  target.Node_id,
-		Protocol: target.Protocol,
-		Data:     []byte(config.Config),
-		Split:    split_for(m.local_state),
+		Node_id:    target.Node_id,
+		Protocol:   target.Protocol,
+		Data:       []byte(config.Config),
+		Split:      split_for(m.local_state),
+		Prefer_tcp: target.Protocol == "openvpn" && m.udp_troubled_on_node(target.Node_id),
+		Route:      config.Route,
 	}
 }
 
@@ -950,7 +1042,7 @@ func (m *Manager) Apply_strategy(ctx context.Context) error {
 	m.has_recommended = false
 	m.set_state(State_connecting)
 	m.publish(events.Kind_connection_started, nil)
-	if rerr := m.connect_loop(ctx, m.now(), token, previous, config); rerr != nil {
+	if rerr := m.connect_loop(ctx, ctx, m.now(), token, previous, config); rerr != nil {
 		return rerr
 	}
 	return err
@@ -973,6 +1065,7 @@ func (m *Manager) Disconnect(ctx context.Context) error {
 	m.op_mu.Lock()
 	defer m.op_mu.Unlock()
 
+	m.clear_auto_retry()
 	current := m.get_state()
 	if current == State_disconnected {
 		return nil
@@ -1037,6 +1130,7 @@ func (m *Manager) clear_session() {
 	m.network_changed_at = time.Time{}
 	m.drops, m.unstable_moved_at = nil, time.Time{}
 	m.retried_at, m.retried_target = time.Time{}, recovery.Target{}
+	m.tcp_failed = nil
 	m.forget_way_back()
 }
 
@@ -1082,9 +1176,18 @@ func (m *Manager) switch_loop(ctx context.Context, now time.Time, target recover
 // carried traffic, even dropping now and then, is better than none. A switch
 // a person asked for is not ended somewhere they did not ask for.
 func (m *Manager) switch_to(ctx context.Context, now time.Time, target recovery.Target, ways_back bool) error {
+	ctx, abandon := context.WithCancel(ctx)
+	m.set_abandon(abandon)
+	defer func() {
+		m.set_abandon(nil)
+		abandon()
+	}()
 	m.end_observation(ctx, "replaced", false)
 	token, err := m.token.Token(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return m.fail(now, &Fault{Kind: Fault_authentication, Op: "switch", Err: err})
 	}
 
@@ -1093,8 +1196,23 @@ func (m *Manager) switch_to(ctx context.Context, now time.Time, target recovery.
 		if connected {
 			return err
 		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 
-		next, nerr := m.policy.Next_target(now, recovery.Reason_hard_fail, target, m.holding_first(m.alternatives))
+		offers := m.holding_first(m.alternatives)
+		if ways_back {
+			if _, ok := m.way_back(now, target); ok {
+				offers = m.holding(m.alternatives)
+			}
+		}
+		var next recovery.Target
+		var nerr error
+		if ways_back {
+			next, nerr = m.next_target_preferring_other_node(now, recovery.Reason_hard_fail, target, offers)
+		} else {
+			next, nerr = m.policy.Next_target(now, recovery.Reason_hard_fail, target, offers)
+		}
 		if nerr != nil {
 			// Each target tried has been recorded as failed, so a way back
 			// that does not come up is not offered again.
@@ -1203,6 +1321,8 @@ func (m *Manager) Network_changed(ctx context.Context, now time.Time) {
 	m.degraded_since_set = false
 	m.drops, m.unstable_moved_at = nil, time.Time{}
 	m.did_not_hold = nil
+	m.prefer_tcp_node = ""
+	m.tcp_failed = nil
 	if repinner, ok := m.protocol_handle.(protocols.Repinner); ok {
 		if err := repinner.Repin(ctx); err != nil {
 			m.logger.Warn("network changed; moving the endpoint route failed", "error", err)
@@ -1288,6 +1408,13 @@ func (m *Manager) tick_locked(ctx context.Context, now time.Time) {
 			m.note_drop(ctx, now, detail)
 			return
 		}
+		if !is_connection_drop(detail) {
+			if current == State_degraded {
+				m.degraded_since_set = false
+				m.set_state(State_connected)
+			}
+			return
+		}
 		if current != State_degraded || !m.degraded_since_set {
 			m.degraded_since = now
 			m.degraded_since_set = true
@@ -1325,6 +1452,12 @@ const retry_flap_window = time.Minute
 // only a retry that itself fails is treated as a hard failure and handed to
 // recovery, and only in auto mode.
 func (m *Manager) handle_lost(ctx context.Context, now time.Time) {
+	ctx, abandon := context.WithCancel(ctx)
+	m.set_abandon(abandon)
+	defer func() {
+		m.set_abandon(nil)
+		abandon()
+	}()
 	if m.evidence != nil {
 		m.evidence.Network_changed(ctx)
 	}
@@ -1341,9 +1474,21 @@ func (m *Manager) handle_lost(ctx context.Context, now time.Time) {
 			_ = m.protocol_handle.Disconnect(ctx)
 			m.protocol_handle = nil
 		}
-	} else if m.retry_current(ctx, false) {
-		m.retried_at, m.retried_target = now, m.current
-		return // the retry established and verified; carry on
+		if m.try_current_relay(ctx, now) {
+			return
+		}
+	} else {
+		if m.try_current_relay(ctx, now) {
+			return
+		}
+		if switcher, ok := m.protocol_handle.(protocols.Tcp_fallback); ok && switcher.Prefer_tcp_on(m.current.Node_id) {
+			m.prefer_tcp_node = m.current.Node_id
+			m.current_config.Prefer_tcp = true
+		}
+		if m.retry_current(ctx, false) {
+			m.retried_at, m.retried_target = now, m.current
+			return // the retry established and verified; carry on
+		}
 	}
 
 	m.policy.Record_failure(now, m.current)
@@ -1382,10 +1527,23 @@ func (m *Manager) handle_lost(ctx context.Context, now time.Time) {
 // switching does), and "the machine is attempting to leave" is true the
 // moment recovery is consulted.
 func (m *Manager) escalate(ctx context.Context, now time.Time, reason recovery.Reason) {
+	if reason == recovery.Reason_degraded && (m.try_current_relay(ctx, now) || m.try_current_tcp(ctx, now)) {
+		return
+	}
 	if m.go_back(ctx, now, reason) {
 		return
 	}
-	next, err := m.policy.Next_target(now, reason, m.current, m.holding_first(m.alternatives))
+	offers := m.holding_first(m.alternatives)
+	if reason == recovery.Reason_degraded {
+		offers = m.holding(m.alternatives)
+	}
+	var next recovery.Target
+	var err error
+	if reason == recovery.Reason_hard_fail {
+		next, err = m.next_target_preferring_other_node(now, reason, m.current, offers)
+	} else {
+		next, err = m.policy.Next_target(now, reason, m.current, offers)
+	}
 	if err != nil {
 		if reason == recovery.Reason_degraded {
 			if !errors.Is(err, recovery.Err_too_soon) {
@@ -1405,6 +1563,9 @@ func (m *Manager) escalate(ctx context.Context, now time.Time, reason recovery.R
 		next = back
 	}
 
+	if reason == recovery.Reason_degraded {
+		m.note_held(m.current)
+	}
 	m.set_state(State_switching)
 	m.publish(events.Kind_switch_started, next)
 	_ = m.switch_to(ctx, now, next, true)
@@ -1545,13 +1706,33 @@ func (m *Manager) attempt(ctx context.Context, now time.Time, token string, targ
 	})
 	defer release(ctx)
 	if cerr != nil {
+		if ctx.Err() != nil {
+			return false, nil, nil
+		}
 		fault = classify_control_plane_error("switch", cerr)
 	} else {
 		var protocol protocols.Protocol
-		protocol, fault = m.establish(ctx, target, config)
+		var connect_config protocols.Connection_config
+		protocol, connect_config, fault = m.establish(ctx, target, config)
 		if fault == nil {
-			return true, m.settle_connected(ctx, now, target, protocol, config, "switch", events.Kind_switch_completed, target), nil
+			return true, m.settle_connected(ctx, now, target, protocol, connect_config, "switch", events.Kind_switch_completed, target), nil
 		}
+		if ctx.Err() != nil {
+			return false, nil, nil
+		}
+		if config.Route != route_relay && m.mode == Mode_auto {
+			if relay_cfg, ok := m.fetch_relay_config(ctx, token, target); ok {
+				m.logger.Info("direct switch attempt failed; trying relay on the same node and protocol", "node_id", target.Node_id, "protocol", target.Protocol)
+				protocol, connect_config, fault = m.establish(ctx, target, relay_cfg)
+				if fault == nil {
+					return true, m.settle_connected(ctx, now, target, protocol, connect_config, "switch", events.Kind_switch_completed, target), nil
+				}
+				if ctx.Err() != nil {
+					return false, nil, nil
+				}
+			}
+		}
+		m.note_did_not_hold(target)
 	}
 	m.publish(events.Kind_switch_failed, fault)
 	m.policy.Record_failure(now, target)

@@ -125,7 +125,7 @@ describe('Server selection and switching interactions', () => {
     await browser.evaluate(`document.getElementById('menu-button').click()`);
   });
 
-  test('selecting a server switches server with preferred by default', async (t) => {
+  test('selecting a server switches server with pinned by default', async (t) => {
     if (!browser) return t.skip('No browser');
 
     // Open server list
@@ -164,10 +164,10 @@ describe('Server selection and switching interactions', () => {
     assert.ok(state.calls.length > 0, 'Set_strategy must be called');
     const lastCall = state.calls[state.calls.length - 1];
     assert.equal(lastCall.node_id, 'nl-01');
-    assert.equal(lastCall.pinned, false, 'Default selection must be preferred (pinned = false)');
+    assert.equal(lastCall.pinned, true, 'Default selection must be pinned (pinned = true)');
   });
 
-  test('selecting a server with Ctrl sets pinned = true', async (t) => {
+  test('selecting a server with Ctrl sets pinned = false', async (t) => {
     if (!browser) return t.skip('No browser');
 
     // Open server list
@@ -204,7 +204,7 @@ describe('Server selection and switching interactions', () => {
     assert.equal(state.errors.length, 0, 'No JavaScript errors must occur: ' + state.errors.join('; '));
     const lastCall = state.calls[state.calls.length - 1];
     assert.equal(lastCall.node_id, 'de-01');
-    assert.equal(lastCall.pinned, true, 'Ctrl-click selection must be pinned (pinned = true)');
+    assert.equal(lastCall.pinned, false, 'Ctrl-click selection must be preferred (pinned = false)');
   });
 
   test('gear button toggles preferred vs pinned mode for selected server', async (t) => {
@@ -214,11 +214,11 @@ describe('Server selection and switching interactions', () => {
     await browser.evaluate(`document.getElementById('server-settings-button').click()`);
     await new Promise(r => setTimeout(r, 200));
 
-    // Click preferred
+    // Click pinned
     await browser.evaluate(`
       (() => {
-        const pref = document.querySelector('#server-policy [data-server-policy="preferred"]');
-        if (pref) pref.click();
+        const pin = document.querySelector('#server-policy [data-server-policy="pinned"]');
+        if (pin) pin.click();
       })()
     `);
     await new Promise(r => setTimeout(r, 300));
@@ -232,7 +232,7 @@ describe('Server selection and switching interactions', () => {
 
     assert.equal(state.errors.length, 0, 'No JavaScript errors must occur: ' + state.errors.join('; '));
     const lastCall = state.calls[state.calls.length - 1];
-    assert.equal(lastCall.pinned, false, 'Policy click must set pinned = false');
+    assert.equal(lastCall.pinned, true, 'Policy click must set pinned = true');
   });
 
   test('selecting auto country resets node_id and pinned', async (t) => {
@@ -261,5 +261,132 @@ describe('Server selection and switching interactions', () => {
     const lastCall = state.calls[state.calls.length - 1];
     assert.equal(lastCall.node_id, '', 'Auto country must clear node_id');
     assert.equal(lastCall.pinned, false, 'Auto country must clear pinned');
+  });
+
+  test('chip and journal resolve node_id to server name without showing raw server id', async (t) => {
+    if (!browser) return t.skip('No browser');
+    const view = await browser.evaluate(`
+      (() => {
+        window.mock_status = {
+          signed_in: true,
+          username: 'Tester',
+          state: 'connected',
+          session_id: 'sess-2',
+          node_id: 'de-01',
+          protocol: 'amneziawg'
+        };
+        if (window.fixture_events.changed) window.fixture_events.changed();
+        return new Promise((resolve) => setTimeout(() => resolve({
+          place: document.getElementById('place').textContent,
+          sub: document.getElementById('chip-sub').textContent,
+          label: window.servers_ui.node_label('de-01'),
+          errors: window.page_errors
+        }), 100));
+      })()
+    `);
+    assert.equal(view.errors.length, 0);
+    assert.equal(view.place, 'Германия');
+    assert.match(view.sub, /Frankfurt 1/);
+    assert.doesNotMatch(view.place, /de-01/);
+    assert.equal(view.label, 'Германия · Frankfurt 1');
+  });
+
+  test('relay cap sits flush above the server chip and keeps shape geometry', async (t) => {
+    if (!browser) return t.skip('No browser');
+    const shapes = ['round', 'rounded-square', 'square'];
+    const relayView = await browser.evaluate(`
+      (() => {
+        window.mock_status = {
+          signed_in: true,
+          username: 'Tester',
+          state: 'connected',
+          session_id: 'sess-relay',
+          node_id: 'de-01',
+          protocol: 'amneziawg',
+          route: 'relay'
+        };
+        if (window.fixture_events.changed) window.fixture_events.changed();
+        return new Promise((resolve) => setTimeout(() => {
+          const stack = document.getElementById('server-stack');
+          const cap = document.getElementById('chip-relay');
+          const chip = document.getElementById('chip');
+          const title = chip.querySelector('.chip-title');
+          const root = document.documentElement;
+          const prevShape = root.getAttribute('data-shape');
+          const geometry = ${JSON.stringify(shapes)}.map((shape) => {
+            if (shape === 'round') root.removeAttribute('data-shape');
+            else root.setAttribute('data-shape', shape);
+            const capStyle = getComputedStyle(cap);
+            const chipStyle = getComputedStyle(chip);
+            const capRect = cap.getBoundingClientRect();
+            const chipRect = chip.getBoundingClientRect();
+            return {
+              shape,
+              capTopLeft: capStyle.borderTopLeftRadius,
+              capTopRight: capStyle.borderTopRightRadius,
+              capBottomLeft: capStyle.borderBottomLeftRadius,
+              capBottomRight: capStyle.borderBottomRightRadius,
+              chipTopLeft: chipStyle.borderTopLeftRadius,
+              chipTopRight: chipStyle.borderTopRightRadius,
+              chipBottomLeft: chipStyle.borderBottomLeftRadius,
+              chipBottomRight: chipStyle.borderBottomRightRadius,
+              gap: Math.abs(chipRect.top - capRect.bottom),
+              leftDiff: Math.abs(chipRect.left - capRect.left),
+              rightDiff: Math.abs(chipRect.right - capRect.right)
+            };
+          });
+          if (prevShape === null) root.removeAttribute('data-shape');
+          else root.setAttribute('data-shape', prevShape);
+          resolve({
+            hidden: cap.hidden,
+            hasRelayClass: stack.classList.contains('has-relay'),
+            insideChip: chip.contains(cap),
+            insideTitle: title.contains(cap),
+            text: cap.textContent.trim(),
+            tip: cap.dataset.tip,
+            geometry,
+            errors: window.page_errors
+          });
+        }, 100));
+      })()
+    `);
+    assert.equal(relayView.errors.length, 0);
+    assert.equal(relayView.hidden, false);
+    assert.equal(relayView.hasRelayClass, true);
+    assert.equal(relayView.insideChip, false);
+    assert.equal(relayView.insideTitle, false);
+    assert.equal(relayView.text, 'Релей');
+    assert.match(relayView.tip, /промежуточный сервер/i);
+    for (const g of relayView.geometry) {
+      assert.equal(g.capBottomLeft, '0px', `${g.shape} cap bottom-left`);
+      assert.equal(g.capBottomRight, '0px', `${g.shape} cap bottom-right`);
+      assert.equal(g.chipTopLeft, '0px', `${g.shape} chip top-left`);
+      assert.equal(g.chipTopRight, '0px', `${g.shape} chip top-right`);
+      assert.ok(g.gap < 0.5, `${g.shape} gap=${g.gap}`);
+      assert.ok(g.leftDiff < 0.5, `${g.shape} leftDiff=${g.leftDiff}`);
+      assert.ok(g.rightDiff < 0.5, `${g.shape} rightDiff=${g.rightDiff}`);
+      if (g.shape === 'square') {
+        assert.equal(g.capTopLeft, '0px', 'square cap top-left');
+        assert.equal(g.chipBottomLeft, '0px', 'square chip bottom-left');
+      } else {
+        assert.notEqual(g.capTopLeft, '0px', `${g.shape} cap top-left`);
+        assert.notEqual(g.chipBottomLeft, '0px', `${g.shape} chip bottom-left`);
+        assert.equal(g.capTopLeft, g.chipBottomLeft, `${g.shape} matching corner radius`);
+        assert.equal(g.capTopRight, g.chipBottomRight, `${g.shape} matching corner radius`);
+      }
+    }
+
+    const directHidden = await browser.evaluate(`
+      (() => {
+        window.mock_status = Object.assign({}, window.mock_status, { route: 'direct' });
+        if (window.fixture_events.changed) window.fixture_events.changed();
+        return new Promise((resolve) => setTimeout(() => resolve({
+          hidden: document.getElementById('chip-relay').hidden,
+          hasRelayClass: document.getElementById('server-stack').classList.contains('has-relay')
+        }), 100));
+      })()
+    `);
+    assert.equal(directHidden.hidden, true);
+    assert.equal(directHidden.hasRelayClass, false);
   });
 });

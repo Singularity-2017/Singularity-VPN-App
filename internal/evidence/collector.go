@@ -88,7 +88,7 @@ func (c *Collector) Prepare(ctx context.Context) {
 	if err != nil {
 		c.set_local_network(account, network, generation)
 		if !api.Optional_unavailable(err) {
-			c.config.Logger.Info("network context unavailable; observations remain local")
+			c.config.Logger.Info("network context unavailable; observations remain local", "err", err)
 		}
 		return
 	}

@@ -105,6 +105,10 @@
       case "disconnect requested": return ["Отключение по вашей команде", ""];
       case "the control plane moved; its address came from a signed manifest":
         return ["Сервер управления переехал — новый адрес взят из подписанного обновления", ""];
+      case "update staged":
+        return ["Скачано обновление" + (a.version ? " " + a.version : ""), "ok"];
+      case "applying update":
+        return ["Устанавливается обновление" + (a.version ? " " + a.version : ""), ""];
       case "control plane recommendation": {
         const why = reason_text[a.reason] ? ", " + reason_text[a.reason] : "";
         return ["Сервер: " + env.node_label(a.node_id) + why + "; рекомендован " + p, ""];
@@ -172,7 +176,10 @@
         return [t[0], t[1], a.error];
       }
     }
-    const detail = Object.keys(a).map((k) => k + "=" + a[k]).join(" ");
+    const detail = Object.keys(a).map((k) => {
+      if (k === "node_id" || k === "next_node_id" || k === "to_node_id") return k.replace(/_id$/, "") + "=" + env.node_label(a[k]);
+      return k + "=" + a[k];
+    }).join(" ");
     return [e.message, e.level === "info" ? "" : "warn", detail];
   }
 
@@ -196,7 +203,7 @@
     if (answer && !answer.error) {
       journal_entries = answer.entries || [];
       if (env.get_servers_count() < 0 && journal_entries.some((e) => e.attrs && e.attrs.node_id)) {
-        env.load_servers().then(render_journal);
+        env.load_servers().then((ans) => { if (!ans || !ans.error) { render_journal(); env.render_parent(); } });
       }
     }
     render_journal();
@@ -232,7 +239,8 @@
     }
     const list = $("journal-list");
     if (!list) return;
-    const key = entries.length + ":" + (entries[entries.length - 1] || {}).at + ":" + env.get_servers_count();
+    const server_key = env.get_servers_version ? env.get_servers_version() : env.get_servers_count();
+    const key = entries.length + ":" + (entries[entries.length - 1] || {}).at + ":" + server_key;
     if (list.dataset.key === key) return;
     list.dataset.key = key;
     list.textContent = "";

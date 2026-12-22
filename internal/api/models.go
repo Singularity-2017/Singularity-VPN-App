@@ -16,6 +16,7 @@ type Alternative struct {
 	Node     string `json:"node"`
 	Protocol string `json:"protocol"`
 	State    string `json:"state"`
+	Route    string `json:"route,omitempty"`
 }
 
 // Recommendation is the control plane's answer to "where should this client
@@ -28,6 +29,7 @@ type Recommendation struct {
 	Region    string `json:"region"` // absent in the response means empty here
 	City      string `json:"city"`   // absent in the response means empty here
 	Protocol  string `json:"protocol"`
+	Route     string `json:"route,omitempty"`
 
 	Alternatives    []Alternative         `json:"alternatives"`
 	Network_context *Network_context      `json:"network_context,omitempty"`
@@ -67,6 +69,9 @@ type Recommend_request struct {
 	// Game is the one game the tunnel is for, by catalog id: the control
 	// plane then picks the node nearest that game's servers.
 	Game string
+	// Routes asks the control plane to include explicit route decisions
+	// ("direct" | "relay") and relay fallback alternatives when available.
+	Routes bool
 }
 
 func (r Recommend_request) query() url.Values {
@@ -99,6 +104,9 @@ func (r Recommend_request) query() url.Values {
 	}
 	if r.Game != "" {
 		q.Set("game", r.Game)
+	}
+	if r.Routes {
+		q.Set("routes", "1")
 	}
 	if len(q) == 0 {
 		return nil
@@ -199,6 +207,10 @@ type Vpn_config struct {
 	Config     string    `json:"config"`
 	Protocol   string    `json:"protocol"`
 	Mode       string    `json:"mode"`
+	// Route says whether the issued config points at the node directly
+	// ("direct") or through an entry relay ("relay"). Empty when the
+	// control plane is too old to report it.
+	Route      string    `json:"route,omitempty"`
 	Expires_at time.Time `json:"expires_at"`
 }
 
@@ -416,6 +428,13 @@ func (c *Client) Create_profile(ctx context.Context, token, protocol, node_id st
 // substitution. client_id, protocol and node_id are omitted from the query
 // when empty rather than sent as empty values.
 func (c *Client) Fetch_config(ctx context.Context, token, client_id, protocol, node_id, mode string) (Vpn_config, error) {
+	return c.Fetch_config_route(ctx, token, client_id, protocol, node_id, mode, "")
+}
+
+// Fetch_config_route retrieves a config for an already-created profile with an
+// optional route preference ("auto", "direct", or "relay"). An empty route
+// omits the query parameter for full compatibility with older control planes.
+func (c *Client) Fetch_config_route(ctx context.Context, token, client_id, protocol, node_id, mode, route string) (Vpn_config, error) {
 	query := url.Values{}
 	if client_id != "" {
 		query.Set("client_id", client_id)
@@ -428,6 +447,9 @@ func (c *Client) Fetch_config(ctx context.Context, token, client_id, protocol, n
 	}
 	if mode == Mode_antizapret {
 		query.Set("mode", mode)
+	}
+	if route != "" {
+		query.Set("route", route)
 	}
 
 	var config Vpn_config

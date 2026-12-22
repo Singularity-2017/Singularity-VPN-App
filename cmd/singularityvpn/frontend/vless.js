@@ -18,6 +18,12 @@
       item.setAttribute("role", "status");
       panel.replaceChildren(item);
     }
+    function node_name(node) {
+      if (node && typeof node.node_name === "string" && node.node_name) return node.node_name;
+      const ui = window.servers_ui;
+      if (ui && typeof ui.node_label === "function") return ui.node_label(node.node_id);
+      return node.node_id;
+    }
     disclosure.addEventListener("click", async () => {
       if (disclosure.disabled) return;
       if (!panel.hidden && panel.children.length && panel.children[0].tagName === "BUTTON") {
@@ -30,7 +36,11 @@
       disclosure.setAttribute("aria-expanded", "true");
       note("Проверяем доступность…");
       try {
-        const answer = await api.Vless_options(profile.id);
+        const ui = window.servers_ui;
+        const servers_load = ui && typeof ui.get_servers === "function" && ui.get_servers() === null && typeof ui.load_servers === "function"
+          ? ui.load_servers().catch(() => null)
+          : Promise.resolve();
+        const [answer] = await Promise.all([api.Vless_options(profile.id), servers_load]);
         if (!answer || answer.error) { note("Доступность VLESS сейчас не проверить. Нажмите VLESS, чтобы повторить."); return; }
         const nodes = (Array.isArray(answer.nodes) ? answer.nodes : []).filter(n => n && n.vless_available === true && typeof n.node_id === "string" && n.node_id);
         if (!nodes.length) { note("VLESS пока недоступен для этого профиля. Нажмите VLESS, чтобы проверить снова."); return; }
@@ -38,7 +48,7 @@
         for (const node of nodes) {
           const button = document.createElement("button");
           button.className = "opt";
-          button.textContent = "Создать и скачать VLESS · " + node.node_id;
+          button.textContent = "Создать и скачать VLESS · " + node_name(node);
           const status = document.createElement("span");
           status.setAttribute("role", "status");
           button.append(status);

@@ -29,10 +29,13 @@ const (
 )
 
 // is_connection_drop reports whether a degraded blip represents an actual
-// transport disruption (TCP attempt loss, SYN resends, high latency, or
-// severe UDP loss >= 50%) rather than isolated single-packet UDP jitter.
+// transport disruption (TCP attempt loss, majority SYN resends, high latency,
+// or severe UDP loss >= 50%) rather than isolated jitter.
 func is_connection_drop(detail diagnostics.Degradation) bool {
-	if detail.Failed_probes || detail.Resent_probes || detail.High_latency {
+	if detail.Failed_probes || detail.High_latency {
+		return true
+	}
+	if detail.Resent_probes && detail.Resent >= 0.50 {
 		return true
 	}
 	// UDP loss alone counts as a drop only when severe (half or more of
@@ -52,6 +55,9 @@ func (m *Manager) note_drop(ctx context.Context, now time.Time, detail diagnosti
 		return
 	}
 	m.drops = nil
+	if m.try_current_relay(ctx, now) || m.try_current_tcp(ctx, now) {
+		return
+	}
 	if !m.unstable_moved_at.IsZero() && now.Sub(m.unstable_moved_at) < unstable_gap {
 		m.logger.Info("the connection keeps dropping after a move for drops; staying", "node_id", m.current.Node_id, "protocol", m.current.Protocol)
 		return

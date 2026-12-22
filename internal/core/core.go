@@ -180,6 +180,10 @@ type Application struct {
 	// report_sent_path and report_sent_mu: see report_sent.go.
 	report_sent_path string
 	report_sent_mu   sync.Mutex
+
+	updater_mu  sync.RWMutex
+	updater     Updater
+	updater_ctx context.Context
 }
 
 // New_application builds an Application, refusing a Dependencies missing

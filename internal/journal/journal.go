@@ -174,6 +174,8 @@ var Operations = map[string]bool{
 	"game router: capture stopped; games go direct until the next connect": true,
 	"event": true,
 	"the control plane moved; its address came from a signed manifest": true,
+	"update staged":   true,
+	"applying update": true,
 }
 
 // Events are the event kinds kept from "event" records; the others repeat

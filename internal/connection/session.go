@@ -24,6 +24,10 @@ type Session struct {
 	// built and is not the stored wish, which may have changed since.
 	Tunnel string
 
+	// Route is how this session reaches the exit node: "direct" or "relay".
+	// Empty when the control plane did not report it.
+	Route string
+
 	// Node_name, Country and City describe the node for a person. They
 	// are filled only when the control plane's recommendation named this
 	// very node; a switch to an alternative, or a first connect through

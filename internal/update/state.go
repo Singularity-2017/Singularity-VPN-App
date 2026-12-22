@@ -30,14 +30,21 @@ type State struct {
 	// while -- sooner if this installation is below the minimum.
 	Failed_version string    `json:"failed_version,omitempty"`
 	Failed_at      time.Time `json:"failed_at,omitzero"`
+
+	// Auto_update_disabled stops background checks and automatic swaps when
+	// set by the user; manual checks and installs still work.
+	Auto_update_disabled bool      `json:"auto_update_disabled,omitempty"`
+	Last_checked_at      time.Time `json:"last_checked_at,omitzero"`
 }
 
 // Staged is a downloaded, verified setup waiting to be applied.
 type Staged struct {
-	Version string `json:"version"`
-	Path    string `json:"path"`
-	Sha256  string `json:"sha256"`
-	Urgent  bool   `json:"urgent,omitempty"`
+	Version     string    `json:"version"`
+	Path        string    `json:"path"`
+	Sha256      string    `json:"sha256"`
+	Urgent      bool      `json:"urgent,omitempty"`
+	Released_at time.Time `json:"released_at,omitzero"`
+	Size        int64     `json:"size,omitempty"`
 
 	// Launched_at is when a swap was started for it. While a swap may
 	// still be running another is not launched: two setups at once would

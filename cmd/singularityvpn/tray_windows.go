@@ -102,7 +102,13 @@ func (t *tray) show_status(status *ipc.Status_result) {
 				tooltip += ": " + place
 			}
 			if name := protocol_names[status.Protocol]; name != "" {
-				tooltip += " (" + name + ")"
+				if status.Route == "relay" {
+					tooltip += " (" + name + ", через релей)"
+				} else {
+					tooltip += " (" + name + ")"
+				}
+			} else if status.Route == "relay" {
+				tooltip += " (через релей)"
 			}
 		case "connecting", "switching":
 			connected, offer = true, "Отключить"

@@ -55,3 +55,31 @@ test('capability rejection and download rejection release controls for retry', a
   await download.click();
   assert.equal(download.disabled,false);
 });
+
+test('VLESS button prefers human server name over raw node_id when servers_ui knows it', async () => {
+  class Element {
+    constructor() { this.children = []; this.attrs = {}; this.hidden = false; }
+    append(...items) { this.children.push(...items); }
+    setAttribute(k,v) { this.attrs[k] = v; }
+    addEventListener(k,fn) { this[k] = fn; }
+    replaceChildren(...items) { this.children = items; }
+  }
+  const context = {
+    window: {
+      servers_ui: {
+        get_servers: () => [{ node_id: 'e446d5ce-f276-4570-a76d-42d07adc78ae', name: 'Germany X', country: 'DE' }],
+        node_label: () => 'Германия · X'
+      }
+    },
+    document: { createElement: () => new Element() }
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../frontend/vless.js'),'utf8'), context);
+  const row = new Element();
+  context.window.vless_ui.append(row, { id:'p1', label:'Test' }, {
+    Vless_options: async () => ({ nodes: [{ node_id: 'e446d5ce-f276-4570-a76d-42d07adc78ae', vless_available: true }] }),
+    Download_vless: async () => ({})
+  });
+  await row.children[0].click();
+  const button = row.children[1].children[0];
+  assert.equal(button.textContent, 'Создать и скачать VLESS · Германия · X');
+});

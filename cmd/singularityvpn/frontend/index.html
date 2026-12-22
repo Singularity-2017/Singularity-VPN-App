@@ -25,17 +25,23 @@
 
       </div>
     <div class="bar-end">
-      <button type="button" id="header-credits" hidden data-tip="Кредиты"></button>
       <div class="header-account">
-    <button class="avatar" id="menu-button" aria-label="Аккаунт" aria-expanded="false" hidden>
-      <span id="avatar-letter"></span>
-      <svg id="avatar-anon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/></svg>
-    </button>
+        <button type="button" id="header-credits" hidden data-tip="Кредиты"></button>
+        <button class="avatar" id="menu-button" aria-label="Аккаунт" aria-expanded="false" hidden>
+          <span id="avatar-letter"></span>
+          <svg id="avatar-anon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/></svg>
+        </button>
       </div>
-      <button class="icon" id="help-button" aria-label="Помощь" aria-expanded="false" aria-controls="help" hidden>?</button>
-    <button class="icon" id="settings-button" aria-label="Настройки" aria-expanded="false" data-tip="Настройки" hidden>
-      <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
-    </button>
+      <span class="bar-sep" aria-hidden="true"></span>
+      <div class="bar-utils">
+        <button class="icon" id="help-button" aria-label="Помощь" aria-expanded="false" aria-controls="help" data-tip="Помощь" hidden>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2-3 4"/><circle cx="12" cy="17.5" r=".6" fill="currentColor" stroke="none"/></svg>
+        </button>
+        <button class="icon" id="settings-button" aria-label="Настройки" aria-expanded="false" data-tip="Настройки" hidden>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+          <span class="update-dot" id="settings-update-dot" hidden aria-hidden="true"></span>
+        </button>
+      </div>
     </div>
     <div class="pop" id="menu" hidden>
       <div class="account-head">
@@ -66,9 +72,16 @@
         <button class="opt line opt-row" id="theme-row">
           <span class="opt-name" id="theme-row-name">Тема</span><span class="opt-value" id="theme-value"></span><svg class="chev-right" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
         </button>
+        <button class="opt line opt-row" id="update-row">
+          <span class="opt-name">Обновление</span><span class="opt-value" id="update-row-value"></span><svg class="chev-right" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+        </button>
         <button class="opt line opt-row" id="about-row"><span>О программе</span><span aria-hidden="true">›</span></button>
       </div>
       <div class="pop-level" id="statistics-panel" hidden><button class="pop-back" id="statistics-back">‹ Статистика</button><div id="statistics-body"></div></div>
+      <div class="pop-level" id="update-panel" hidden>
+        <button class="pop-back" id="update-back"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg><span>Обновление</span></button>
+        <div id="update-body"></div>
+      </div>
       <div class="pop-level" id="about-panel" hidden><button class="pop-back" id="about-back">‹ О программе</button><div id="about-body"></div></div>
       <div class="pop-level" id="theme-panel" hidden>
         <button class="pop-back" id="theme-back"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg><span id="theme-title">Тема</span></button>
@@ -99,7 +112,7 @@
 
 
   <section id="screen-wait" class="screen center">
-    <div class="muted">Связываемся со службой…</div>
+    <div class="muted" id="wait-message">Связываемся со службой…</div>
   </section>
 
   <section id="screen-service" class="screen center" hidden>
@@ -137,6 +150,16 @@
         <div class="notice-title" id="conflict-title">Включён другой VPN</div>
         <div class="muted" id="conflict-body"></div>
       </div>
+      <div class="notice update-banner" id="update-banner" role="status" hidden>
+        <div class="update-banner-head">
+          <div class="notice-title" id="update-banner-title"></div>
+          <button type="button" class="update-banner-dismiss" id="update-banner-dismiss" aria-label="Скрыть уведомление" hidden>×</button>
+        </div>
+        <div class="muted" id="update-banner-body" hidden></div>
+        <div class="update-banner-actions" id="update-banner-actions" hidden>
+          <button type="button" class="primary" id="update-banner-action"></button>
+        </div>
+      </div>
       <div class="power-wrap">
         <button class="power" id="power" aria-label="Подключить VPN">
           <svg width="54" height="54" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 3v8"/><path d="M6.3 6.8a8 8 0 1 0 11.4 0"/></svg>
@@ -153,7 +176,7 @@
               <button class="opt" role="option" aria-selected="false" data-protocol=""><span class="opt-name">Авто</span><span class="opt-sub">Под вашу сеть; меняется сам, если перестал проходить</span></button>
               <button class="opt" role="option" aria-selected="false" data-protocol="amneziawg"><span class="opt-name">AmneziaWG</span><span class="opt-sub">С маскировкой: его труднее заблокировать</span></button>
               <button class="opt" role="option" aria-selected="false" data-protocol="wireguard"><span class="opt-name">WireGuard</span><span class="opt-sub">Самый быстрый, но его легче заблокировать</span></button>
-              <button class="opt" role="option" aria-selected="false" data-protocol="openvpn"><span class="opt-name">OpenVPN</span><span class="opt-sub">Медленнее, но проходит, где другие не могут; ведёт весь трафик</span></button>
+              <button class="opt" role="option" aria-selected="false" data-protocol="openvpn"><span class="opt-name">OpenVPN</span><span class="opt-sub">Медленнее, но проходит, где другие не могут</span></button>
             </div>
           </div>
         </div>
@@ -185,14 +208,17 @@
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
           </button>
         </div>
-        <button class="chip" id="chip" aria-haspopup="listbox" aria-expanded="false">
-          <span class="chip-flag" id="chip-flag"></span>
-          <span class="chip-text">
-            <span class="chip-title"><span class="chip-name" id="place"></span><span class="chip-sub" id="chip-sub" hidden></span><span class="chip-badge" id="chip-badge" hidden></span></span>
-            <span class="chip-sub" id="reason" hidden></span>
-          </span>
-          <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-        </button>
+        <div class="server-stack" id="server-stack">
+          <div class="relay-cap" id="chip-relay" data-tip="Трафик идёт через промежуточный сервер (релей), потому что прямой путь недоступен или нестабилен." hidden>Релей</div>
+          <button class="chip" id="chip" aria-haspopup="listbox" aria-expanded="false">
+            <span class="chip-flag" id="chip-flag"></span>
+            <span class="chip-text">
+              <span class="chip-title"><span class="chip-name" id="place"></span><span class="chip-sub" id="chip-sub" hidden></span><span class="chip-badge" id="chip-badge" hidden></span></span>
+              <span class="chip-sub" id="reason" hidden></span>
+            </span>
+            <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+        </div>
         <div class="pop server-policy-pop" id="server-policy" role="listbox" aria-label="Выбранный сервер" hidden>
           <div class="pop-title">Выбранный сервер</div>
           <button type="button" class="opt line" role="option" aria-selected="false" data-server-policy="preferred" data-tip="Сервер предпочтителен. Если он недоступен или связь на нём пропадёт, приложение автоматически переключится на другой."><span class="opt-name">Предпочитаемый</span></button>
@@ -276,7 +302,7 @@
     </div>
   </div>
 
-  <div class="app-version num" id="version" hidden></div>
+  <button type="button" class="app-version num" id="version" data-tip="Обновление программы" hidden></button>
   <div class="tip" id="tip" role="tooltip" hidden></div>
 </div>
 <button class="edge" id="edge" aria-label="Подробный режим" aria-pressed="false" hidden>
@@ -294,6 +320,7 @@
 <script src="servers.js"></script>
 <script src="journal.js"></script>
 <script src="vless.js"></script>
+<script src="update.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

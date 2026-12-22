@@ -23,7 +23,7 @@ func Test_the_stored_strategy_and_this_connection_go_into_the_recommendation(t *
 	if err := manager.Connect(context.Background(), Connect_request{Mode: Mode_auto}); err != nil {
 		t.Fatalf("Connect() error = %v", err)
 	}
-	want := api.Recommend_request{Anonymity: "high", Country: "DE", Route: true, Client_id: "client-1"}
+	want := api.Recommend_request{Anonymity: "high", Country: "DE", Route: true, Client_id: "client-1", Routes: true}
 	if len(env.control_plane.recommend_requests) != 1 || env.control_plane.recommend_requests[0] != want {
 		t.Fatalf("recommend asked with %+v, want %+v", env.control_plane.recommend_requests, want)
 	}
