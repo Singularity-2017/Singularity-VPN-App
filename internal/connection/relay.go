@@ -55,6 +55,7 @@ func (m *Manager) fetch_relay_config(ctx context.Context, token string, target r
 		m.logger.Info("control plane did not return a relay route", "node_id", target.Node_id, "protocol", target.Protocol, "route", config.Route)
 		return api.Vpn_config{}, false
 	}
+	m.put_cached_config(m.local_state.Client_id, target.Node_id, target.Protocol, mode, config)
 	return config, true
 }
 

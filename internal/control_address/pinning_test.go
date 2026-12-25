@@ -111,6 +111,53 @@ func Test_verify_peer_chain_leaf_and_ca_pins(t *testing.T) {
 	if err := Verify_peer_chain([][]byte{other.Raw, ca.Raw}, []string{caPin}, now); err == nil {
 		t.Fatal("forged leaf paired with pinned CA accepted")
 	}
+
+	// Hostname validation on CA-pin path.
+	sanKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	sanTmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(3),
+		Subject:      pkix.Name{CommonName: "cp.example.org"},
+		DNSNames:     []string{"cp.example.org"},
+		NotBefore:    now.Add(-time.Hour),
+		NotAfter:     now.Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	sanDER, err := x509.CreateCertificate(rand.Reader, sanTmpl, ca, &sanKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify_peer_chain_host([][]byte{sanDER, ca.Raw}, []string{caPin}, "cp.example.org", now); err != nil {
+		t.Fatalf("valid SAN leaf under pinned CA rejected: %v", err)
+	}
+	if err := Verify_peer_chain_host([][]byte{sanDER, ca.Raw}, []string{caPin}, "evil.example.org", now); err == nil {
+		t.Fatal("mismatched DNSName under pinned CA accepted")
+	}
+	// Embedded root CA lookup (when root is omitted from wire chain).
+	load_embedded_roots()
+	embedded_root_table[caPin] = ca
+	t.Cleanup(func() { delete(embedded_root_table, caPin) })
+	if err := Verify_peer_chain_host([][]byte{sanDER}, []string{caPin}, "cp.example.org", now); err != nil {
+		t.Fatalf("embedded pinned root rejected valid leaf: %v", err)
+	}
+	if err := Verify_peer_chain_host([][]byte{sanDER}, []string{caPin}, "", now); err == nil {
+		t.Fatal("empty ServerName accepted under CA pin")
+	}
+	rogueCA, rogueKey := self_signed_cert(t, "rogue-domestic-ca", now.Add(-time.Hour), now.Add(time.Hour), true)
+	rogueLeaf := signed_leaf_cert(t, "cp.example.org", rogueCA, rogueKey, now.Add(-time.Hour), now.Add(time.Hour))
+	if err := Verify_peer_chain_host([][]byte{rogueLeaf.Raw, rogueCA.Raw}, []string{caPin}, "cp.example.org", now); err == nil {
+		t.Fatal("rogue CA accepted")
+	}
+}
+
+func Test_embedded_roots_loaded(t *testing.T) {
+	pins := Embedded_root_pins()
+	if len(pins) != 5 {
+		t.Fatalf("expected 5 embedded root CAs, got %d", len(pins))
+	}
+	if _, err := Normalize_pins(pins); err != nil {
+		t.Fatalf("Embedded_root_pins invalid: %v", err)
+	}
 }
 
 func Test_store_offer_with_pins_preserves_and_replays_safely(t *testing.T) {

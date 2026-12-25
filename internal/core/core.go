@@ -231,6 +231,7 @@ func New_application(dependencies Dependencies) (*Application, error) {
 		Event_observer:  statistics_observer(stats),
 		Sample_observer: statistics_sample_observer(stats),
 		Control_plane:   dependencies.Control_plane,
+		Config_cache:    connection.New_secure_config_cache(dependencies.Secrets, logger),
 		Evidence:        dependencies.Evidence,
 		Token:           &token_source{secrets: dependencies.Secrets},
 		Protocols:       dependencies.Protocols,

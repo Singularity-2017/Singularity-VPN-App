@@ -27,6 +27,10 @@ type Config struct {
 	// better option: 5m, the high end of the documented 2-5m, because an
 	// offer nobody asked for should be rare.
 	Reevaluation_interval time.Duration
+	// Cached_cp_timeout bounds Recommend / Fetch_config calls when a local
+	// cached target or config already exists, so an unreachable CP falls
+	// back swiftly instead of consuming the entire 30s Connect_timeout.
+	Cached_cp_timeout time.Duration
 	// Profile_duration_days is what Create_profile asks for: 30, one
 	// billing month.
 	Profile_duration_days int
@@ -61,6 +65,9 @@ func (c Config) with_defaults() Config {
 	if c.Reevaluation_interval <= 0 {
 		c.Reevaluation_interval = defaults.Reevaluation_interval
 	}
+	if c.Cached_cp_timeout <= 0 {
+		c.Cached_cp_timeout = defaults.Cached_cp_timeout
+	}
 	if c.Profile_duration_days <= 0 {
 		c.Profile_duration_days = defaults.Profile_duration_days
 	}
@@ -87,6 +94,7 @@ func Default_config() Config {
 		Monitor_interval:      5 * time.Second,
 		Monitor_max_interval:  60 * time.Second,
 		Reevaluation_interval: 5 * time.Minute,
+		Cached_cp_timeout:     6 * time.Second,
 		Profile_duration_days: 30,
 		Recovery:              recovery.Default_config(),
 	}

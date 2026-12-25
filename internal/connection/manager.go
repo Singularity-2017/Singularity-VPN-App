@@ -62,6 +62,7 @@ type Dependencies struct {
 	Sample_observer func(diagnostics.Sample)
 	Evidence        *evidence.Collector
 	Control_plane   Control_plane
+	Config_cache    Config_cache
 	Token           Token_source
 	Protocols       protocols.Manager
 	Prober          diagnostics.Prober
@@ -119,6 +120,7 @@ type Manager struct {
 	evidence_open        bool
 	evidence_last_tick   time.Time
 	control_plane        Control_plane
+	config_cache         Config_cache
 	token                Token_source
 	protocols            protocols.Manager
 	prober               diagnostics.Prober
@@ -129,6 +131,9 @@ type Manager struct {
 	new_session_id       func() string
 	config               Config
 	logger               *slog.Logger
+
+	cache_refresh_mu     sync.Mutex
+	cache_refresh_cancel context.CancelFunc
 
 	// op_mu serializes Connect, Disconnect, Switch and Tick: they mutate
 	// one session and must never interleave. A Tick that arrives while a
@@ -205,6 +210,7 @@ type Manager struct {
 	held            []recovery.Target
 	did_not_hold    []recovery.Target
 	relay_tried     map[recovery.Target]bool
+	used_cached_config bool
 	prefer_tcp_node string
 	tcp_failed         []string
 	connected_at       time.Time
@@ -271,6 +277,7 @@ func New_manager(dependencies Dependencies) (*Manager, error) {
 		logger:          dependencies.Logger,
 		evidence:        dependencies.Evidence,
 		control_plane:   dependencies.Control_plane,
+		config_cache:    dependencies.Config_cache,
 		token:           dependencies.Token,
 		protocols:       dependencies.Protocols,
 		prober:          dependencies.Prober,
@@ -514,7 +521,12 @@ func (m *Manager) connect_loop(ctx, base_ctx context.Context, now time.Time, tok
 	for {
 		protocol, connect_config, fault := m.establish(ctx, target, config)
 		if fault == nil {
-			return m.settle_connected(ctx, now, target, protocol, connect_config, "connect", events.Kind_connection_established, nil)
+			err := m.settle_connected(ctx, now, target, protocol, connect_config, "connect", events.Kind_connection_established, nil)
+			if m.used_cached_config {
+				m.used_cached_config = false
+				m.schedule_cache_refresh(token, target, profile_for(effective_mode(m.local_state)))
+			}
+			return err
 		}
 		if base_ctx.Err() != nil {
 			return m.fail(now, fault)
@@ -570,7 +582,7 @@ func (m *Manager) connect_loop(ctx, base_ctx context.Context, now time.Time, tok
 			return m.fail(now, fault)
 		}
 
-		next_config, cerr := m.control_plane.Fetch_config(ctx, token, m.local_state.Client_id, next.Protocol, next.Node_id, profile_for(effective_mode(m.local_state)))
+		next_config, _, cerr := m.fetch_or_cached_config(ctx, token, m.local_state.Client_id, next.Protocol, next.Node_id, profile_for(effective_mode(m.local_state)))
 		if cerr != nil {
 			if ctx.Err() != nil {
 				return m.fail(now, fault)
@@ -597,8 +609,11 @@ func (m *Manager) provision(ctx context.Context, token string, request Connect_r
 		return recovery.Target{}, api.Vpn_config{}, fault
 	}
 
-	config, err := m.control_plane.Fetch_config(ctx, token, m.local_state.Client_id, target.Protocol, target.Node_id, profile_for(effective_mode(m.local_state)))
+	m.used_cached_config = false
+	mode := profile_for(effective_mode(m.local_state))
+	config, from_cache, err := m.fetch_or_cached_config(ctx, token, m.local_state.Client_id, target.Protocol, target.Node_id, mode)
 	if err == nil {
+		m.used_cached_config = from_cache
 		return target, config, nil
 	}
 
@@ -623,29 +638,20 @@ func (m *Manager) choose_target(ctx context.Context, token string, request Conne
 	if request.Mode == Mode_manual {
 		return recovery.Target{Node_id: request.Node_id, Protocol: request.Protocol}, nil
 	}
-	recommendation, err := m.control_plane.Recommend(ctx, token, m.recommend_request())
+	fallback, has_fallback, fallback_reason := m.local_fallback_target()
+	rec_ctx := ctx
+	var rec_cancel context.CancelFunc
+	if has_fallback && m.config.Cached_cp_timeout > 0 {
+		rec_ctx, rec_cancel = context.WithTimeout(ctx, m.config.Cached_cp_timeout)
+	}
+	recommendation, err := m.control_plane.Recommend(rec_ctx, token, m.recommend_request())
+	if rec_cancel != nil {
+		rec_cancel()
+	}
 	if err != nil {
-		s := m.local_state.Strategy
-		if s.Node_id != "" {
-			proto := s.Protocol
-			if proto == "" {
-				proto = m.local_state.Last_protocol
-			}
-			if proto == "" {
-				proto = "amneziawg"
-			}
-			m.logger.Warn("control plane recommend failed; falling back to saved strategy target", "error", err, "node_id", s.Node_id, "protocol", proto)
-			return recovery.Target{Node_id: s.Node_id, Protocol: proto}, nil
-		}
-		if m.has_recommended {
-			if target, fault := m.spoken_target(m.recommended); fault == nil {
-				m.logger.Warn("control plane recommend failed; falling back to last recommendation", "error", err, "node_id", target.Node_id, "protocol", target.Protocol)
-				return target, nil
-			}
-		}
-		if m.local_state.Last_node_id != "" && m.local_state.Last_protocol != "" {
-			m.logger.Warn("control plane recommend failed; falling back to last connected target", "error", err, "node_id", m.local_state.Last_node_id, "protocol", m.local_state.Last_protocol)
-			return recovery.Target{Node_id: m.local_state.Last_node_id, Protocol: m.local_state.Last_protocol}, nil
+		if has_fallback && ctx.Err() == nil {
+			m.logger.Warn(fallback_reason, "error", err, "node_id", fallback.Node_id, "protocol", fallback.Protocol)
+			return fallback, nil
 		}
 		return recovery.Target{}, classify_control_plane_error("recommend", err)
 	}
@@ -1702,7 +1708,8 @@ func (m *Manager) can_hand_over(next protocols.Protocol) bool {
 func (m *Manager) attempt(ctx context.Context, now time.Time, token string, target recovery.Target, in_place bool) (connected bool, err error, fault *Fault) {
 	next, _ := m.protocols.Get(target.Protocol)
 	config, cerr, release := m.leave_for(ctx, in_place && m.can_hand_over(next), func(ctx context.Context) (api.Vpn_config, error) {
-		return m.control_plane.Fetch_config(ctx, token, m.local_state.Client_id, target.Protocol, target.Node_id, profile_for(effective_mode(m.local_state)))
+		cfg, _, err := m.fetch_or_cached_config(ctx, token, m.local_state.Client_id, target.Protocol, target.Node_id, profile_for(effective_mode(m.local_state)))
+		return cfg, err
 	})
 	defer release(ctx)
 	if cerr != nil {

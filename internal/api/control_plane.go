@@ -83,9 +83,11 @@ func New(config Config) (*Client, error) {
 	if http_client == nil {
 		http_client = &http.Client{
 			Transport: &http.Transport{
-				Proxy:           http.ProxyFromEnvironment,
-				MaxIdleConns:    10,
-				IdleConnTimeout: 90 * time.Second,
+				Proxy:             http.ProxyFromEnvironment,
+				DisableKeepAlives: true,
+				ForceAttemptHTTP2: false,
+				MaxIdleConns:      10,
+				IdleConnTimeout:   90 * time.Second,
 			},
 		}
 	}
@@ -339,6 +341,7 @@ func (c *Client) send(ctx context.Context, method, full_url, token string, paylo
 		cancel()
 		return nil, nil, fmt.Errorf("api: building request: %w", err)
 	}
+	req.Close = true
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

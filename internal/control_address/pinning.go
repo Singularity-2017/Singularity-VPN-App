@@ -23,6 +23,10 @@ var Err_pin_mismatch = errors.New("control address: server certificate does not 
 // SPKI_pin returns the RFC 7469-style pin ("sha256/<base64>") for cert's
 // SubjectPublicKeyInfo bytes.
 func SPKI_pin(cert *x509.Certificate) string {
+	return spkiPin(cert)
+}
+
+func spkiPin(cert *x509.Certificate) string {
 	sum := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 	return "sha256/" + base64.StdEncoding.EncodeToString(sum[:])
 }
@@ -63,15 +67,18 @@ func Normalize_pins(pins []string) ([]string, error) {
 
 // Verify_peer_chain verifies a peer certificate chain against pinned SPKI
 // hashes without trusting arbitrary system or domestic CAs.
-//
-// Either:
-//   - the leaf certificate's own SPKI matches a pin (Go's TLS handshake has
-//     already proven the peer holds the leaf's private key), or
-//   - the leaf verifies under an x509 chain rooted in a pinned intermediate
-//     or root certificate from the presented chain.
-//
-// In both cases the leaf must be within its NotBefore..NotAfter validity window.
 func Verify_peer_chain(raw_certs [][]byte, pins []string, now time.Time) error {
+	return verify_peer_chain(raw_certs, pins, "", false, now)
+}
+
+// Verify_peer_chain_host verifies a peer certificate chain against pinned SPKI
+// hashes and enforces hostname matching whenever verification relies on an
+// intermediate or embedded Root CA pin rather than a direct leaf SPKI pin.
+func Verify_peer_chain_host(raw_certs [][]byte, pins []string, server_name string, now time.Time) error {
+	return verify_peer_chain(raw_certs, pins, server_name, true, now)
+}
+
+func verify_peer_chain(raw_certs [][]byte, pins []string, server_name string, require_host_on_ca bool, now time.Time) error {
 	if len(raw_certs) == 0 {
 		return Err_pin_mismatch
 	}
@@ -96,11 +103,18 @@ func Verify_peer_chain(raw_certs [][]byte, pins []string, now time.Time) error {
 		return nil
 	}
 
-	// Support pinning an intermediate/CA cert without accepting forged chains:
-	// the leaf must cryptographically verify up to a pinned cert in the chain.
+	if require_host_on_ca && strings.TrimSpace(server_name) == "" {
+		return Err_pin_mismatch
+	}
 	roots := x509.NewCertPool()
 	intermediates := x509.NewCertPool()
 	found_pinned_ca := false
+	for _, p := range pins {
+		if root, ok := embedded_root_by_pin(p); ok {
+			roots.AddCert(root)
+			found_pinned_ca = true
+		}
+	}
 	for _, cert := range certs[1:] {
 		if pinned[SPKI_pin(cert)] {
 			roots.AddCert(cert)
@@ -112,22 +126,22 @@ func Verify_peer_chain(raw_certs [][]byte, pins []string, now time.Time) error {
 	if !found_pinned_ca {
 		return Err_pin_mismatch
 	}
-	if _, err := leaf.Verify(x509.VerifyOptions{
+	verifyOpts := x509.VerifyOptions{
 		CurrentTime:   now,
 		Roots:         roots,
 		Intermediates: intermediates,
-	}); err != nil {
+	}
+	if strings.TrimSpace(server_name) != "" {
+		verifyOpts.DNSName = strings.TrimSpace(server_name)
+	}
+	if _, err := leaf.Verify(verifyOpts); err != nil {
 		return fmt.Errorf("%w: %v", Err_pin_mismatch, err)
 	}
 	return nil
 }
 
 // TLS_config returns a tls.Config enforcing TLS 1.2+ and, when pins is
-// non-empty, strict SPKI pinning via Verify_peer_chain.
-//
-// InsecureSkipVerify is set solely to replace default system-CA verification
-// with VerifyPeerCertificate when pins are configured; this allows both
-// CA-signed and self-signed/IP certificates while defeating rogue CAs.
+// non-empty, strict SPKI pinning via Verify_peer_chain_host.
 func TLS_config(pins []string, now func() time.Time) *tls.Config {
 	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if len(pins) == 0 {
@@ -138,8 +152,12 @@ func TLS_config(pins []string, now func() time.Time) *tls.Config {
 		now = time.Now
 	}
 	cfg.InsecureSkipVerify = true
-	cfg.VerifyPeerCertificate = func(raw_certs [][]byte, _ [][]*x509.Certificate) error {
-		return Verify_peer_chain(raw_certs, pinned_copy, now())
+	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
+		raw := make([][]byte, 0, len(cs.PeerCertificates))
+		for _, c := range cs.PeerCertificates {
+			raw = append(raw, c.Raw)
+		}
+		return Verify_peer_chain_host(raw, pinned_copy, cs.ServerName, now())
 	}
 	return cfg
 }
