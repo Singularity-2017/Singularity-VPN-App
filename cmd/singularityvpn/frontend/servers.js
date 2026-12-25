@@ -412,6 +412,61 @@
     pop.style.maxHeight = Math.max(160, Math.min(420, down ? below : above)) + "px";
   }
 
+  function servers_error_text(error) {
+    const code = error && error.code ? error.code : "";
+    const known = {
+      unauthorized: "Сессия отклонена. Войдите заново.",
+      not_signed_in: "Нужно войти заново.",
+      busy: "Служба занята. Попробуйте через пару секунд.",
+      service_not_running: "Служба не запущена.",
+      untrusted_pipe: "Канал к службе не прошёл проверку.",
+      read_failed: "Не удалось связаться со службой.",
+      not_available: "Список серверов сейчас недоступен."
+    };
+    return known[code] || "Не удалось загрузить список.";
+  }
+
+  function show_servers_error(note, error, on_retry) {
+    if (!note) return;
+    note.textContent = "";
+    note.classList.add("has-retry");
+    const msg = document.createElement("span");
+    msg.textContent = servers_error_text(error);
+    note.append(msg);
+    const detail = error && (error.message || error.code);
+    if (detail) {
+      msg.dataset.tip = String(detail);
+    } else {
+      delete msg.dataset.tip;
+    }
+    delete note.dataset.tip;
+    const actions = document.createElement("span");
+    actions.className = "pop-note-actions";
+    const code = error && error.code ? error.code : "";
+    if ((code === "unauthorized" || code === "not_signed_in") && typeof env.sign_out === "function") {
+      const signin = document.createElement("button");
+      signin.type = "button";
+      signin.className = "pop-retry";
+      signin.textContent = "Войти заново";
+      signin.addEventListener("click", (event) => {
+        event.stopPropagation();
+        env.sign_out();
+      });
+      actions.append(signin);
+    }
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "pop-retry";
+    retry.textContent = "Повторить";
+    retry.addEventListener("click", (event) => {
+      event.stopPropagation();
+      on_retry();
+    });
+    actions.append(retry);
+    note.append(actions);
+    note.hidden = false;
+  }
+
   async function load_servers() {
     if (loading_servers) return loading_servers;
     const app = backend();
@@ -419,6 +474,11 @@
     loading_servers = (async () => {
       let answer = null;
       try { answer = await app.Servers(); } catch (e) { answer = null; }
+      if (answer && answer.error && answer.error.code === "unauthorized") {
+        // Right after an update/restart a transient auth/DB blip can answer 401 once.
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        try { answer = await app.Servers(); } catch (e) { answer = null; }
+      }
       if (answer && !answer.error) {
         servers = answer.servers || [];
         let changed = false;
@@ -433,18 +493,16 @@
     try { return await loading_servers; } finally { loading_servers = null; }
   }
 
-  async function open_servers() {
+  async function fill_servers() {
     const serversPop = $("servers");
-    if (!serversPop) return;
-    if (!serversPop.hidden) { env.close_pops(); return; }
-    env.close_pops();
-    env.open_pop("servers", "chip");
-    place_menu();
     const note = $("servers-note");
+    if (!serversPop) return;
     if (servers === null) {
       const list = $("server-list");
       if (list) list.textContent = "";
       if (note) {
+        note.classList.remove("has-retry");
+        delete note.dataset.tip;
         note.hidden = false;
         note.textContent = "Загружаем список…";
       }
@@ -453,13 +511,12 @@
     const answer = await load_servers();
     if (request !== list_request || serversPop.hidden) return;
     if (answer.error) {
-      if (note) {
-        note.hidden = false;
-        note.textContent = "Список не загрузился: " + (answer.error.message || answer.error.code);
-      }
+      show_servers_error(note, answer.error, fill_servers);
       return;
     }
     if (note) {
+      note.classList.remove("has-retry");
+      delete note.dataset.tip;
       note.hidden = servers.length > 0;
       note.textContent = "Серверов нет.";
     }
@@ -472,6 +529,16 @@
     if (groups.length === 1) open_groups.add(groups[0].key);
     render_server_menu();
     start_pings();
+  }
+
+  async function open_servers() {
+    const serversPop = $("servers");
+    if (!serversPop) return;
+    if (!serversPop.hidden) { env.close_pops(); return; }
+    env.close_pops();
+    env.open_pop("servers", "chip");
+    place_menu();
+    await fill_servers();
   }
 
   function init(options) {

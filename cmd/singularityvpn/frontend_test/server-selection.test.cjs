@@ -389,4 +389,73 @@ describe('Server selection and switching interactions', () => {
     assert.equal(directHidden.hidden, true);
     assert.equal(directHidden.hasRelayClass, false);
   });
+
+  test('server list retries once on transient unauthorized and shows friendly retry UI otherwise', async (t) => {
+    if (!browser) return t.skip('No browser');
+    const result = await browser.evaluate(`
+      (async () => {
+        const origServers = window.go.main.App.Servers;
+        const rawMsg = 'ipc: the control plane rejected these credentials: control plane: unauthorized';
+        let calls = 0;
+
+        // 1. Transient 401 succeeds on automatic retry without error banner.
+        window.go.main.App.Servers = async () => {
+          calls++;
+          if (calls === 1) return { error: { code: 'unauthorized', message: rawMsg } };
+          return { servers: [{ node_id: 'de-01', name: 'Frankfurt 1', country: 'DE', available: true }] };
+        };
+        const transient = await window.servers_ui.load_servers();
+        const transientCalls = calls;
+
+        // 2. Persistent 401 shows friendly Russian text, raw detail in tip, and working Retry button.
+        calls = 0;
+        let failNow = true;
+        window.go.main.App.Servers = async () => {
+          calls++;
+          if (failNow) return { error: { code: 'unauthorized', message: rawMsg } };
+          return { servers: [{ node_id: 'de-01', name: 'Frankfurt 1', country: 'DE', available: true }] };
+        };
+        const pop = document.getElementById('servers');
+        if (!pop.hidden) pop.hidden = true;
+        await window.servers_ui.open_servers();
+        const note = document.getElementById('servers-note');
+        const noteText = note.textContent;
+        const tipSpan = note.querySelector('[data-tip]');
+        const tip = tipSpan ? tipSpan.dataset.tip : '';
+        const buttons = Array.from(note.querySelectorAll('.pop-retry'));
+        const retryBtn = buttons.find((b) => b.textContent === 'Повторить');
+        const hasSignIn = buttons.some((b) => b.textContent === 'Войти заново');
+        const failCalls = calls;
+
+        failNow = false;
+        if (retryBtn) retryBtn.click();
+        await new Promise((r) => setTimeout(r, 150));
+        const recoveredHidden = note.hidden;
+
+        window.go.main.App.Servers = origServers;
+        if (!pop.hidden) document.getElementById('chip').click();
+        return {
+          transientOk: !transient.error && transient.servers.length === 1,
+          transientCalls,
+          noteText,
+          tip,
+          hasRetry: !!retryBtn,
+          hasSignIn,
+          failCalls,
+          recoveredHidden,
+          errors: window.page_errors
+        };
+      })()
+    `);
+    assert.equal(result.errors.length, 0);
+    assert.equal(result.transientOk, true);
+    assert.equal(result.transientCalls, 2);
+    assert.equal(result.hasRetry, true);
+    assert.equal(result.hasSignIn, true);
+    assert.equal(result.failCalls, 2);
+    assert.match(result.noteText, /Сессия отклонена/i);
+    assert.doesNotMatch(result.noteText, /ipc:|control plane/i);
+    assert.match(result.tip, /ipc:.*unauthorized/);
+    assert.equal(result.recoveredHidden, true);
+  });
 });

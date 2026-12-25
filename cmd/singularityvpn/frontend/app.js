@@ -1646,6 +1646,7 @@
       get_strategy: () => strategy,
       get_status: () => (view && view.status) || {},
       change: (diff) => change(diff),
+      sign_out: on_sign_out,
       open_pop,
       close_pop,
       close_pops
